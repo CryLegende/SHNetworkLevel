@@ -847,11 +847,12 @@ public class SHNetworkLevel extends JavaPlugin {
     }
 
     /**
-     * Joue le son de level-up pour le joueur.
+     * Joue le son de level-up pour le joueur (récompense de la charte des sons). Vide ou « none » : aucun son.
      */
     private void playLevelUpSound(Player player) {
         String soundName = getConfig().getString("sounds.levelup.sound", "ENTITY_PLAYER_LEVELUP");
-        float volume = (float) getConfig().getDouble("sounds.levelup.volume", 1.0);
+        if (soundName == null || soundName.isBlank() || soundName.trim().equalsIgnoreCase("none")) return;
+        float volume = (float) getConfig().getDouble("sounds.levelup.volume", 0.5);
         float pitch = (float) getConfig().getDouble("sounds.levelup.pitch", 1.0);
         Sound sound = sound(soundName);
         if (sound != null) {

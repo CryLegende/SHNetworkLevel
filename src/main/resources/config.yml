@@ -64,12 +64,12 @@ rewards:
   levelup-commands: # Variables: %player% et %level%
     - "give %player% diamond 1"
 
-# Configuration du son de level-up
+# Son joué au seul joueur qui gagne un niveau de network (récompense). Vide ou none : aucun son.
 sounds:
   levelup:
-    sound: "BLOCK_BELL_RESONATE"
-    volume: 1.0
-    pitch: 2.0
+    sound: "ENTITY_PLAYER_LEVELUP"
+    volume: 0.5
+    pitch: 1.0
 
 # Configuration de la progress bar
 Progress-bar:
