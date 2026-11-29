@@ -1,7 +1,8 @@
 # Messages de SHNetworkLevel. Codes couleur avec '&'.
 # Variables : %player%, %amount%, %level%, %exp%, %expneeded%, %progressbar% selon le message,
 # %subcommands% (usage.list : sous-commandes autorisées), %file% et %error% (reload-failed),
-# %bonus% (exp-given : texte bonus.texte du bonus des cosmétiques, vide sans bonus).
+# %bonus% (exp-given : texte bonus.texte du bonus des cosmétiques, vide sans bonus),
+# %level%, %exp%, %expneeded% et %progressbar% (barre-action : niveau, exp actuelle, exp du niveau suivant, progress bar).
 
 no-permission: "&8&l« &f&lSH &8&l» &fCommande inconnue, essayer autre chose."
 invalid-number: "&cLe nombre fourni est invalide."
@@ -20,6 +21,8 @@ level-taken: "&7&l« &6&lSH &8&l» &7Vous avez retiré &6%amount% niveaux &7à &
 level-set: "&7&l« &6&lSH &8&l» &7Le niveau de &6%player% &7est défini à &6%amount%"
 level-up: "&7&l« &5&lSH &8&l» &fFélicitations &5%player% &f! Vous avez gagné un &5niveau de network&f ! &7(/network)"
 info: "&7&l« &e&lSH &8&l» &e%player% &7est niveau &e%level% &7avec &e%exp% exp"
+# Barre d'action après un gain d'exp (config.yml : barre-action). Un texte vide la supprime.
+barre-action: "&bNiveau %level% %progressbar% &b%exp%&7/&b%expneeded% exp"
 reload-done: "&7&l« &a&lSH &8&l» &7Configuration &arechargée&7."
 reload-failed: "&7&l« &c&lSH &8&l» &7Rechargement &cannulé&7 : &c%file% &7est invalide (&c%error%&7). L'ancienne configuration reste active."
 

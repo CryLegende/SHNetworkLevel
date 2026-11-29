@@ -4,7 +4,7 @@
 #
 # Plugin : niveau de network des joueurs (niveau et exp), partagé entre les serveurs dans la table
 # shnetworklevel de MariaDB (une ligne par pseudo), avec récompenses de level-up, son, barre de
-# progression et placeholders.
+# progression, barre d'action après un gain d'exp et placeholders.
 #
 # Commandes (racine /shnetworklevel, pas d'alias) :
 #   /shnetworklevel exp <give|take|set> <joueur> <nombre>     Modifie l'exp. Un give ou un set fait monter de niveau
@@ -34,8 +34,8 @@
 #
 # Les textes des messages sont dans messages.yml.
 # Un reload valide config.yml et messages.yml avant de les appliquer : si l'un est invalide, rien ne change et le message
-# donne le fichier et l'erreur. Progression, récompenses, son, barre de progression et valeurs par défaut sont lus à
-# chaque usage, le bonus au reload. Demande un redémarrage : database, reseau.
+# donne le fichier et l'erreur. Progression, récompenses, son, barre de progression, barre d'action et valeurs par défaut
+# sont lus à chaque usage, le bonus au reload. Demande un redémarrage : database, reseau.
 #
 # ======================================================================== #
 
@@ -77,6 +77,17 @@ Progress-bar:
   Character: "■"
   Complete: "&5"
   Remaining: "&7"
+
+# Barre d'action montrée au joueur connecté après un gain d'exp de network qui ne le fait pas changer de niveau (un
+# « exp give » de la console ou d'un joueur) : son niveau, la progress bar ci-dessus et son exp sur le seuil du niveau
+# suivant. Rien n'est montré au passage de niveau, qui a son message. Texte : barre-action dans messages.yml (vide : aucune
+# barre).
+barre-action:
+  actif: true
+  # Un joueur reçoit au plus une barre par intervalle, en secondes.
+  intervalle-secondes: 3
+  # Des gains qui arrivent à moins de ce délai (en ticks) les uns des autres donnent une seule barre, avec l'état final.
+  regroupement-ticks: 10
 
 # Bonus d'exp de network des cosmétiques équipés. Chaque source équipée ajoute son pourcentage à l'exp donnée par
 # « exp give » quand la commande vient de la console (récompenses des autres plugins) et que le joueur est connecté sur

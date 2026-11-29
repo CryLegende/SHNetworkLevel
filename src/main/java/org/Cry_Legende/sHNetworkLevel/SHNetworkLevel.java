@@ -65,11 +65,20 @@ public class SHNetworkLevel extends JavaPlugin {
     private volatile CosmeticBonus bonus = CosmeticBonus.NONE;
     // Fraction d'exp de bonus pas encore donnée, par joueur connecté
     private final ConcurrentHashMap<String, Double> bonusCarry = new ConcurrentHashMap<>();
+    // Barre d'action montrée après un gain d'exp sans changement de niveau
+    private final ExpActionBar expBar = new ExpActionBar(this);
 
     private static final String MESSAGES_FILE = "messages.yml";
 
     @Override
     public void onEnable() {
+        // Un chargement à chaud (plugman load) n'enregistre pas les permissions de plugin.yml : on les déclare ici
+        org.bukkit.plugin.PluginManager pluginManager = getServer().getPluginManager();
+        for (org.bukkit.permissions.Permission permission : getPluginMeta().getPermissions()) {
+            if (pluginManager.getPermission(permission.getName()) == null) {
+                pluginManager.addPermission(permission);
+            }
+        }
         // Sauvegarde de la config par défaut si elle n'existe pas
         saveDefaultConfig();
         loadMessages();
@@ -156,6 +165,7 @@ public class SHNetworkLevel extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        expBar.clear();
         if (net != null) {
             net.disable();
         }
@@ -332,7 +342,7 @@ public class SHNetworkLevel extends JavaPlugin {
     }
 
     /** Texte de messages.yml (chemin sans préfixe), ou le texte donné si la clé manque partout. */
-    private String msg(String path, String fallback) {
+    String msg(String path, String fallback) {
         String value = messages.getString(path);
         return value != null ? value : fallback;
     }
@@ -479,6 +489,7 @@ public class SHNetworkLevel extends JavaPlugin {
 
             final int oldLevel;
             final int newLevel;
+            final int newExp;
             if (net != null) {
                 if (!LevelRules.validAction(action)) {
                     Bukkit.getScheduler().runTask(this, () -> {
@@ -501,6 +512,7 @@ public class SHNetworkLevel extends JavaPlugin {
                 }
                 oldLevel = done.oldLevel();
                 newLevel = done.level();
+                newExp = done.exp();
             } else {
                 final PlayerData data = getPlayerData(playerName); // Expérience actuelle conservée par la commande level
                 oldLevel = data.level; // Pour la comparaison après modification
@@ -523,6 +535,7 @@ public class SHNetworkLevel extends JavaPlugin {
                     return; // Stopper si la DB échoue
                 }
                 newLevel = data.level;
+                newExp = data.exp;
             }
 
             Bukkit.getScheduler().runTask(this, () -> {
@@ -537,9 +550,13 @@ public class SHNetworkLevel extends JavaPlugin {
                     sender.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedMsg));
                 }
 
+                final Player online = onlinePlayer(target);
                 // Si le level a augmenté (give, ou set d'exp/de niveau plus élevé) : notifier et récompenser le joueur
                 if (newLevel > oldLevel) {
-                    final Player online = onlinePlayer(target);
+                    if (online != null) {
+                        // Le message de niveau suffit : pas de barre d'exp pour ce gain ni pour ceux qui l'ont précédé
+                        expBar.cancel(online);
+                    }
                     final boolean elsewhere = online == null && net != null && net.onlineElsewhere(playerName);
                     for (int lvl = oldLevel + 1; lvl <= newLevel; lvl++) {
                         String lvlMsgTemplate = msg("level-up", "&eFélicitations %player% ! Vous êtes passé au niveau %level% !");
@@ -559,6 +576,9 @@ public class SHNetworkLevel extends JavaPlugin {
                             net.levelUpElsewhere(playerName, lvl, rewardCommands(playerName, lvl));
                         }
                     }
+                } else if (online != null && kind.equals("exp") && action.equals("give") && amount > 0) {
+                    // Gain d'exp sans niveau : où il en est du niveau suivant
+                    expBar.gain(online, newLevel, newExp);
                 }
                 if (net == null) evictIfOffline(target.offline(), playerName);
             });
@@ -842,6 +862,7 @@ public class SHNetworkLevel extends JavaPlugin {
             // Actuellement, les données sont sauvegardées à chaque commande de modification.
             // Retirer du cache pour libérer de la mémoire.
             bonusCarry.remove(playerName);
+            expBar.forget(event.getPlayer().getUniqueId());
             playerCache.remove(playerName);
         }
     }

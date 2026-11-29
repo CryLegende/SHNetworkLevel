@@ -60,6 +60,14 @@ Chaque cosmétique équipé ajoute un pourcentage à l'exp gagnée (section `bon
 | `%shnetworklevel_bonus_<source>%` | Pourcentage de la source si elle est équipée, sinon `0` |
 | `%shnetworklevel_bonus_<source>_etat%` | Ligne de menu `✔ Titre +5%` ou `✘ Titre +5%` (`bonus.source-active` et `bonus.source-inactive`) |
 
+## Barre d'action après un gain d'exp
+
+Quand un joueur connecté sur ce serveur gagne de l'exp de network sans changer de niveau, une barre d'action lui montre où il en est : `Niveau 12 ■■■■■■■■■■■■■■■ 340/500 exp`, avec la progress bar de la section `Progress-bar`. Rien n'est montré au passage de niveau, qui a son message et son son.
+
+- Un joueur reçoit au plus une barre toutes les `barre-action.intervalle-secondes` secondes (3 par défaut). Des gains qui arrivent à moins de `barre-action.regroupement-ticks` ticks les uns des autres donnent une seule barre, avec l'état final.
+- `barre-action.actif: false` coupe la barre. Le texte est `barre-action` dans `messages.yml` (`%level%`, `%exp%`, `%expneeded%`, `%progressbar%`), un texte vide la supprime.
+- Elle suit un `exp give` (console ou joueur) pour un joueur connecté sur ce serveur.
+
 À chaque niveau gagné, le joueur reçoit le message `level-up` de `messages.yml`, entend le son de `sounds.levelup` et les commandes de `rewards` sont exécutées pour lui. Un joueur hors ligne n'en reçoit pas.
 
 ## Plusieurs serveurs avec SHNetwork
