@@ -28,9 +28,7 @@ import org.Cry_Legende.sHNetworkLevel.network.NetBus;
 import org.Cry_Legende.sHNetworkLevel.network.ShNetworkBus;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
-import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
-import org.bukkit.Registry;
 import org.bukkit.Sound;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -69,6 +67,10 @@ public class SHNetworkLevel extends JavaPlugin {
     private final ExpActionBar expBar = new ExpActionBar(this);
 
     private static final String MESSAGES_FILE = "messages.yml";
+    /** Sections de contenu de config.yml : les exemples du jar n'y sont jamais ajoutés. */
+    private static final String[] CONFIG_CONTENT = {"rewards", "bonus.sources"};
+    // config.yml tel que lu au démarrage ou au dernier reload réussi (options nouvelles du jar ajoutées au fichier)
+    private volatile FileConfiguration config;
 
     @Override
     public void onEnable() {
@@ -79,8 +81,13 @@ public class SHNetworkLevel extends JavaPlugin {
                 pluginManager.addPermission(permission);
             }
         }
-        // Sauvegarde de la config par défaut si elle n'existe pas
-        saveDefaultConfig();
+        // config.yml créé s'il manque et complété des options nouvelles du jar ; illisible : valeurs du jar
+        try {
+            this.config = FichierConfig.charger(this, "config.yml", CONFIG_CONTENT);
+        } catch (IOException | InvalidConfigurationException e) {
+            getLogger().warning("config.yml illisible, valeurs du jar utilisées : " + e.getMessage());
+            this.config = jarFile("config.yml");
+        }
         loadMessages();
         FileConfiguration config = getConfig();
         bonus = CosmeticBonus.read(config.getConfigurationSection("bonus"));
@@ -353,7 +360,28 @@ public class SHNetworkLevel extends JavaPlugin {
             saveResource(MESSAGES_FILE, false);
             migrateMessagesFromConfig(file);
         }
-        applyMessages(YamlConfiguration.loadConfiguration(file));
+        try {
+            messages = FichierConfig.charger(this, MESSAGES_FILE);
+        } catch (IOException | InvalidConfigurationException e) {
+            getLogger().warning("messages.yml illisible, textes du jar utilisés : " + e.getMessage());
+            messages = jarFile(MESSAGES_FILE);
+        }
+    }
+
+    /** config.yml tel que lu au démarrage ou au dernier /shnetworklevel reload réussi. */
+    @Override
+    public FileConfiguration getConfig() {
+        FileConfiguration loaded = config;
+        return loaded != null ? loaded : super.getConfig();
+    }
+
+    /** Copie du jar seule. */
+    private YamlConfiguration jarFile(String name) {
+        try (Reader in = new InputStreamReader(getResource(name), StandardCharsets.UTF_8)) {
+            return YamlConfiguration.loadConfiguration(in);
+        } catch (IOException | RuntimeException e) {
+            return new YamlConfiguration();
+        }
     }
 
     /**
@@ -385,16 +413,6 @@ public class SHNetworkLevel extends JavaPlugin {
         }
     }
 
-    /** Remplace les messages ; les clés absentes du fichier du serveur reprennent le texte du jar. */
-    private void applyMessages(YamlConfiguration loaded) {
-        try (Reader defaults = new InputStreamReader(getResource(MESSAGES_FILE), StandardCharsets.UTF_8)) {
-            loaded.setDefaults(YamlConfiguration.loadConfiguration(defaults));
-        } catch (IOException | RuntimeException e) {
-            getLogger().warning("messages.yml du jar illisible : " + e.getMessage());
-        }
-        messages = loaded;
-    }
-
     /**
      * Relit config.yml et messages.yml. Si l'un des deux est invalide, rien n'est appliqué : l'ancienne configuration
      * reste en place et l'expéditeur reçoit le fichier et l'erreur. Ne touche ni au cache des joueurs ni à la base ;
@@ -404,21 +422,23 @@ public class SHNetworkLevel extends JavaPlugin {
      */
     private boolean reloadFiles(CommandSender sender) {
         YamlConfiguration newMessages = parse(sender, MESSAGES_FILE);
-        if (newMessages == null || parse(sender, "config.yml") == null) {
+        YamlConfiguration newConfig = newMessages == null ? null : parse(sender, "config.yml", CONFIG_CONTENT);
+        if (newConfig == null) {
             return false;
         }
-        reloadConfig();
-        applyMessages(newMessages);
+        config = newConfig;
+        messages = newMessages;
         bonus = CosmeticBonus.read(getConfig().getConfigurationSection("bonus"));
         return true;
     }
 
-    private YamlConfiguration parse(CommandSender sender, String name) {
-        YamlConfiguration yaml = new YamlConfiguration();
+    /** Le fichier, complété des options nouvelles du jar ; null (et message à l'expéditeur) s'il est invalide. */
+    private YamlConfiguration parse(CommandSender sender, String name, String... content) {
         try {
-            yaml.load(new File(getDataFolder(), name));
-            return yaml;
-        } catch (IOException | InvalidConfigurationException e) {
+            return FichierConfig.charger(this, name, content);
+        } catch (IOException | InvalidConfigurationException original) {
+            // FichierConfig ajoute le nom du fichier au message : l'erreur montrée reste celle de l'analyseur
+            Exception e = original.getCause() instanceof InvalidConfigurationException inner ? inner : original;
             getLogger().severe("Rechargement annulé, " + name + " est invalide : " + e.getMessage());
             String text = String.valueOf(e.getMessage()).strip();
             int end = text.indexOf('\n');
@@ -887,17 +907,8 @@ public class SHNetworkLevel extends JavaPlugin {
      * Son lu en config : ancien nom (ENTITY_PLAYER_LEVELUP) ou clé (minecraft:entity.player.levelup).
      */
     static Sound sound(String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        String s = raw.trim();
-        if (s.indexOf(':') >= 0 || s.indexOf('.') >= 0) {
-            NamespacedKey key = NamespacedKey.fromString(s.toLowerCase(Locale.ROOT));
-            return key == null ? null : Registry.SOUND_EVENT.get(key);
-        }
-        try {
-            return (Sound) Sound.class.getField(s.toUpperCase(Locale.ROOT)).get(null);
-        } catch (ReflectiveOperationException | ClassCastException e) {
-            return null;
-        }
+        // Sans journal : l'appelant signale lui-même un son inconnu
+        return NomsJeu.son(raw, null, null);
     }
 
     /**
