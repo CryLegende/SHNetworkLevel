@@ -92,7 +92,7 @@ Java 25 et Maven :
 mvn clean package
 ```
 
-Le jar est généré dans `target/`. Les tests de calcul tournent sans serveur ; `LevelStoreTest` (écritures sous verrou) ne s'exécute qu'avec `SHNL_TEST_URL` (une base dont le nom contient `test`, ex. `jdbc:mariadb://127.0.0.1:3399/shnl_test`), `SHNL_TEST_USER` et `SHNL_TEST_PASSWORD`.
+Le jar est généré dans `target/`. Les tests de calcul tournent sans serveur.
 
 ---
 
