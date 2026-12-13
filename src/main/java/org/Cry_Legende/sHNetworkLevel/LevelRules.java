@@ -3,7 +3,7 @@ package org.Cry_Legende.sHNetworkLevel;
 import java.util.function.IntUnaryOperator;
 
 /**
- * Calcul des commandes /shnetworklevel exp et level sur des données déjà lues. Le même calcul sert avec et sans SHNetwork.
+ * Calcul des commandes /shnetworklevel exp et level sur des données déjà lues.
  */
 final class LevelRules {
 
