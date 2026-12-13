@@ -20,7 +20,7 @@ Utilisé sur : **Opale · Lobby**.
 
 ## Dépendances
 
-- Optionnelles : `PlaceholderAPI`, `SHNetwork`
+- Optionnelles : `PlaceholderAPI`
 
 ## Commandes
 
@@ -29,7 +29,7 @@ Utilisé sur : **Opale · Lobby**.
 | `/shnetworklevel exp <give\|take\|set> <joueur> <nombre>` | — | Modifie l'exp. Un `give` ou un `set` fait monter de niveau tant que l'exp atteint le seuil. | `shnetworklevel.admin.exp` |
 | `/shnetworklevel level <give\|take\|set> <joueur> <nombre>` | — | Modifie le niveau sans toucher à l'exp. | `shnetworklevel.admin.level` |
 | `/shnetworklevel info <joueur>` | — | Niveau et exp du joueur. | `shnetworklevel.admin.info` |
-| `/shnetworklevel reload` | — | Recharge `config.yml` et `messages.yml` ; si l'un est invalide, rien ne change et le message donne le fichier et l'erreur. `database` et `reseau` demandent un redémarrage. | `shnetworklevel.admin.reload` |
+| `/shnetworklevel reload` | — | Recharge `config.yml` et `messages.yml` ; si l'un est invalide, rien ne change et le message donne le fichier et l'erreur. `database` demande un redémarrage. | `shnetworklevel.admin.reload` |
 
 Toutes marchent depuis la console : d'autres plugins lancent `shnetworklevel exp give <joueur> <nombre>` pour leurs récompenses. Depuis la console, `give`, `take` et `set` ne répondent qu'en cas d'erreur. `/shnetworklevel` sans argument donne une ligne d'usage limitée aux sous-commandes autorisées.
 
@@ -70,24 +70,9 @@ Quand un joueur connecté sur ce serveur gagne de l'exp de network sans changer 
 
 À chaque niveau gagné, le joueur reçoit le message `level-up` de `messages.yml`, entend le son de `sounds.levelup` et les commandes de `rewards` sont exécutées pour lui. Un joueur hors ligne n'en reçoit pas.
 
-## Plusieurs serveurs avec SHNetwork
+## Plusieurs serveurs
 
-Les niveaux sont déjà dans une base commune à tous les serveurs (table `shnetworklevel`, une ligne par pseudo). Seul, le plugin garde les valeurs du joueur en cache et les réécrit en entier à chaque commande : c'est ce qui se passe sur le lobby et sur un serveur seul.
-
-Quand SHNetwork est installé (et `reseau.actif: true`), le plugin change de fonctionnement :
-
-- **Écritures sous verrou.** Chaque `exp` et `level` relit la ligne du joueur (`SELECT ... FOR UPDATE`), applique la modification puis l'écrit (`UPDATE`), dans une transaction. De l'exp donnée depuis deux serveurs en même temps s'additionne, et chaque niveau franchi l'est par une seule commande : sa récompense n'est donnée qu'une fois. La ligne d'un joueur inconnu est créée avec les valeurs par défaut, sans jamais écraser une ligne existante.
-- **Cache relu.** Après chaque écriture, le serveur prévient tous les autres (canal `reseau.canal`) : ceux où le joueur est connecté relisent sa ligne. Une lecture plus ancienne qui finit après une plus récente ne la remplace jamais. Tous les `reseau.relecture-secondes`, les joueurs connectés sont relus en une requête au cas où un message se perdrait. `/shnetworklevel info` lit toujours la base.
-- **Joueur sur un autre serveur.** La commande retrouve le joueur par la présence du réseau, même s'il n'a jamais joué sur ce serveur. S'il est connecté ailleurs, son serveur lui affiche le message de level-up et joue le son, et les commandes de `rewards` sont exécutées là où il est, une seule fois (`runFor`).
-- **Pas de barrière de passage.** Aucune donnée n'est gardée en attente : chaque commande est écrite en base avant de rendre la main, un joueur qui change de serveur retrouve donc ses valeurs.
-
-| Clé | Rôle |
-|---|---|
-| `reseau.actif` | `false` garde le fonctionnement d'un serveur seul même avec SHNetwork. |
-| `reseau.canal` | Canal du bus SHNetwork où les serveurs se préviennent d'une modification et d'un niveau gagné. |
-| `reseau.relecture-secondes` | Relecture en base des joueurs connectés. |
-
-La base est celle de la section `database` de `config.yml` (déjà utilisée sans SHNetwork) : aucune table nouvelle. Ces clés demandent un redémarrage. Sans SHNetwork, rien du mode réseau n'est chargé.
+Les niveaux sont dans une base commune à tous les serveurs (table `shnetworklevel`, une ligne par pseudo). Le plugin garde les valeurs du joueur en cache et les réécrit en entier à chaque commande.
 
 ## Configuration
 
