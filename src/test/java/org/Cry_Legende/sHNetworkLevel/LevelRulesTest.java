@@ -94,4 +94,14 @@ class LevelRulesTest {
         assertEquals(0, LevelRules.boost(0, 15, 0.5).amount());
         assertEquals(0.5, LevelRules.boost(0, 15, 0.5).carry(), 1e-9);
     }
+
+    @org.junit.jupiter.api.Test
+    void casesGagneesVisibles() {
+        // 15 cases : de 0 à 50 % on colore les cases nouvelles
+        org.junit.jupiter.api.Assertions.assertEquals(3, LevelRules.segmentsBefore(100, 250, 500, 15));
+        // gain trop petit pour une case : la dernière pleine est colorée
+        org.junit.jupiter.api.Assertions.assertEquals(2, LevelRules.segmentsBefore(100, 101, 500, 15));
+        // rien encore de plein : la première
+        org.junit.jupiter.api.Assertions.assertEquals(0, LevelRules.segmentsBefore(0, 1, 500, 15));
+    }
 }

@@ -22,6 +22,9 @@ level-taken: "&7&l« &6&lSH &8&l» &7Vous avez retiré &6%amount% niveaux &7à &
 level-set: "&7&l« &6&lSH &8&l» &7Le niveau de &6%player% &7est défini à &6%amount%"
 level-up: "&7&l« &5&lSH &8&l» &fFélicitations &5%player% &f! Vous avez gagné un &5niveau de network&f ! &7(/network)"
 info: "&7&l« &e&lSH &8&l» &e%player% &7est niveau &e%level% &7avec &e%exp% exp"
+# Ligne envoyée sous le message de niveau : niveau atteint et exp qui manque pour le suivant (%level%, %next%,
+# %remaining%). Un texte vide la supprime.
+level-up-next: "&8 • &fNiveau &b%level% &fatteint : &b%remaining% exp &fpour le &b%next%"
 # Barre d'action après un gain d'exp (config.yml : barre-action). Un texte vide la supprime.
 barre-action: "&bNiveau %level% %progressbar% &b%exp%&7/&b%expneeded% exp"
 reload-done: "&7&l« &a&lSH &8&l» &7Configuration &arechargée&7."

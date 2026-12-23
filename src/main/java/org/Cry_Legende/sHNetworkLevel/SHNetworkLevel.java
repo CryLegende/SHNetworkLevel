@@ -480,7 +480,7 @@ public class SHNetworkLevel extends JavaPlugin {
             levels.change(playerName, change, new LevelStore.Outcome() {
                 @Override
                 public void done(PlayerData before, PlayerData after) {
-                    announceChange(sender, kind, action, targetNameInput, amount, bonusPercent, target, before.level, after);
+                    announceChange(sender, kind, action, targetNameInput, amount, bonusPercent, target, before.level, before.exp, after);
                 }
 
                 @Override
@@ -506,7 +506,7 @@ public class SHNetworkLevel extends JavaPlugin {
 
     /** Compte rendu d'un changement écrit en base : message à l'expéditeur, niveaux gagnés, barre d'exp. */
     private void announceChange(CommandSender sender, String kind, String action, String targetNameInput, int amount, int bonusPercent,
-                                Target target, int oldLevel, PlayerData after) {
+                                Target target, int oldLevel, int oldExp, PlayerData after) {
         final String playerName = target.name();
         final int newLevel = after.level;
         final int newExp = after.exp;
@@ -544,9 +544,19 @@ public class SHNetworkLevel extends JavaPlugin {
                         executeRewardCommands(online, lvl);
                     }
                 }
+                // Après les niveaux gagnés : le niveau atteint et l'exp qui manque pour le suivant
+                if (online != null) {
+                    String next = msg("level-up-next", "&8 • &fNiveau &b%level% &fatteint : &b%remaining% exp &fpour le &b%next%");
+                    if (!next.isEmpty()) {
+                        online.sendMessage(ChatColor.translateAlternateColorCodes('&', next
+                            .replace("%level%", ExpActionBar.number(newLevel))
+                            .replace("%next%", ExpActionBar.number(newLevel + 1L))
+                            .replace("%remaining%", ExpActionBar.number(Math.max(0, getExpForNextLevel(newLevel) - newExp)))));
+                    }
+                }
             } else if (online != null && kind.equals("exp") && action.equals("give") && amount > 0) {
                 // Gain d'exp sans niveau : où il en est du niveau suivant
-                expBar.gain(online, newLevel, newExp);
+                expBar.gain(online, newLevel, newExp, oldExp);
             }
             evictIfOffline(target.offline(), playerName);
         });
@@ -628,6 +638,11 @@ public class SHNetworkLevel extends JavaPlugin {
      * Construit une barre de progression sous forme de chaîne de caractères.
      */
     public String buildProgressBar(int current, int total) {
+        return buildProgressBar(current, current, total, "");
+    }
+
+    /** La même barre, avec les cases gagnées entre {@code from} et {@code current} dans {@code gainColor}. */
+    public String buildProgressBar(int from, int current, int total, String gainColor) {
         FileConfiguration config = getConfig();
         int barAmount = config.getInt("Progress-bar.Amount", 15);
         String barChar = config.getString("Progress-bar.Character", "■");
@@ -639,11 +654,18 @@ public class SHNetworkLevel extends JavaPlugin {
 
         double ratio = (double) current / total;
         int filledSegments = (int) Math.floor(ratio * barAmount);
+        int oldSegments = filledSegments;
+        if (current > from && !gainColor.isEmpty()) {
+            oldSegments = LevelRules.segmentsBefore(from, current, total, barAmount);
+            filledSegments = Math.max(filledSegments, oldSegments + 1);
+        }
 
         StringBuilder bar = new StringBuilder();
         for (int i = 0; i < barAmount; i++) {
-            if (i < filledSegments) {
+            if (i < oldSegments) {
                 bar.append(completeColor).append(barChar);
+            } else if (i < filledSegments) {
+                bar.append(gainColor).append(barChar);
             } else {
                 bar.append(remainingColor).append(barChar);
             }

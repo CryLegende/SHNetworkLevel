@@ -90,6 +90,8 @@ barre-action:
   actif: true
   # Un joueur reçoit au plus une barre par intervalle, en secondes.
   intervalle-secondes: 3
+  # Couleur des cases de la barre que le joueur vient de gagner (les autres gardent Progress-bar). Vide : aucune.
+  couleur-gain: "&d"
   # Des gains qui arrivent à moins de ce délai (en ticks) les uns des autres donnent une seule barre, avec l'état final.
   regroupement-ticks: 10
 

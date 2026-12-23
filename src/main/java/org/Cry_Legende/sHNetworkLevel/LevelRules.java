@@ -80,4 +80,19 @@ final class LevelRules {
             data.level++;
         }
     }
+
+    /**
+     * Cases de la barre déjà pleines avant un gain, quand le gain doit se voir : un gain trop petit pour remplir une
+     * case de plus colore la dernière case pleine (la première quand aucune ne l'est).
+     */
+    static int segmentsBefore(int from, int current, int total, int segments) {
+        int before = segments(from, total, segments);
+        int now = segments(current, total, segments);
+        return before < now ? before : Math.max(0, now - 1);
+    }
+
+    static int segments(int exp, int total, int segments) {
+        int safe = Math.max(1, total);
+        return (int) Math.floor((double) Math.max(0, Math.min(exp, safe)) / safe * segments);
+    }
 }

@@ -25,6 +25,8 @@ final class ExpActionBar {
     private static final class State {
         int level;
         int exp;
+        // Exp d'avant les gains que la barre en attente montre
+        int from;
         // Une barre est programmée : les gains suivants ne font que mettre à jour l'état à montrer
         boolean pending;
         // L'état est à montrer ; faux après un passage de niveau, qui a son propre message
@@ -40,7 +42,7 @@ final class ExpActionBar {
     }
 
     /** Gain d'exp sans changement de niveau : programme la barre avec l'état du joueur après le gain. */
-    void gain(Player player, int level, int exp) {
+    void gain(Player player, int level, int exp, int before) {
         FileConfiguration config = plugin.getConfig();
         if (!config.getBoolean("barre-action.actif", true)) {
             return;
@@ -51,6 +53,12 @@ final class ExpActionBar {
         long[] delay = {-1L};
         states.compute(player.getUniqueId(), (id, known) -> {
             State state = known != null ? known : new State();
+            // Gains regroupés : la couleur du gain part d'avant le premier ; après un niveau, de zéro
+            if (!state.show) {
+                state.from = before;
+            } else if (state.level != level) {
+                state.from = 0;
+            }
             state.level = level;
             state.exp = exp;
             state.show = true;
@@ -90,7 +98,7 @@ final class ExpActionBar {
             if (state.show) {
                 state.show = false;
                 state.lastShown = System.currentTimeMillis();
-                holder[0] = new int[] {state.level, state.exp};
+                holder[0] = new int[] {state.level, state.exp, state.from};
             }
             return state;
         });
@@ -107,7 +115,8 @@ final class ExpActionBar {
             .replace("%level%", number(shown[0]))
             .replace("%exp%", number(shown[1]))
             .replace("%expneeded%", number(needed))
-            .replace("%progressbar%", plugin.buildProgressBar(shown[1], needed));
+            .replace("%progressbar%", plugin.buildProgressBar(shown[2], shown[1], needed,
+                plugin.getConfig().getString("barre-action.couleur-gain", "&d")));
         player.sendActionBar(LegacyComponentSerializer.legacySection().deserialize(ChatColor.translateAlternateColorCodes('&', text)));
     }
 
