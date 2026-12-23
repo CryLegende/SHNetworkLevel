@@ -74,6 +74,8 @@ Quand un joueur connecté sur ce serveur gagne de l'exp de network sans changer 
 
 Les niveaux sont dans une base commune à tous les serveurs (table `shnetworklevel`, une ligne par pseudo). Le plugin garde les valeurs du joueur en cache et les réécrit en entier à chaque commande.
 
+Un seul fil lit et écrit la base, dans l'ordre des commandes : deux gains du même joueur au même instant s'ajoutent, et la récompense d'un niveau n'est donnée qu'une fois. Quand la base ne répond pas, un changement est rejoué `database.retry-attempts` fois (3 par défaut), toutes les `database.retry-delay` secondes (10), puis abandonné avec une ligne en console ; les changements suivants du même joueur l'attendent, ceux des autres passent. Une lecture ratée n'est jamais écrite : le niveau d'un joueur ne peut pas revenir à 0 à cause d'une panne.
+
 ## Configuration
 
 Fichiers par défaut, avec des valeurs d'exemple. Cliquez sur un fichier pour l'ouvrir :
@@ -92,7 +94,7 @@ Java 25 et Maven :
 mvn clean package
 ```
 
-Le jar est généré dans `target/`. Les tests de calcul tournent sans serveur.
+Le jar est généré dans `target/`. Les tests (calculs, ordre des changements, pannes de la base) tournent sans serveur.
 
 ---
 

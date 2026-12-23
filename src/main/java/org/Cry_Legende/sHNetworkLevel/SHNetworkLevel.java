@@ -8,18 +8,16 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID; // Importation nécessaire pour getUniqueId
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 
 import org.bukkit.Bukkit;
@@ -46,8 +44,8 @@ import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 public class SHNetworkLevel extends JavaPlugin {
 
     private HikariDataSource dataSource;
-    // Cache en mémoire des données des joueurs (clé : nom du joueur)
-    private ConcurrentHashMap<String, PlayerData> playerCache = new ConcurrentHashMap<>();
+    // Niveaux des joueurs, en base et en cache : tout passe par son seul fil
+    private LevelStore levels;
     // Noms dont le chargement est en cours (PlaceholderAPI sur le thread principal)
     private final Set<String> loading = ConcurrentHashMap.newKeySet();
     private SHNetworkLevelPlaceholderExpansion expansion;
@@ -110,21 +108,23 @@ public class SHNetworkLevel extends JavaPlugin {
         hikariConfig.setMinimumIdle(2);
         hikariConfig.setMaximumPoolSize(10);
         hikariConfig.setIdleTimeout(300000);
+        // Base absente : l'erreur arrive vite, le changement est rejoué plus tard (database.retry-attempts)
+        hikariConfig.setConnectionTimeout(5000);
 
         dataSource = new HikariDataSource(hikariConfig);
 
         // Création de la table si elle n'existe pas
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement ps = connection.prepareStatement(
-                 "CREATE TABLE IF NOT EXISTS shnetworklevel (name VARCHAR(16) NOT NULL PRIMARY KEY, level INT NOT NULL, exp INT NOT NULL)"
-             )) {
-            ps.executeUpdate();
+        SqlLevels table = new SqlLevels(dataSource);
+        try {
+            table.createTable();
         } catch (SQLException e) {
             getLogger().severe("Impossible de créer ou vérifier la table shnetworklevel !");
             e.printStackTrace();
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
+        levels = new LevelStore(table, this::defaults, Math.max(0, config.getInt("database.retry-attempts")),
+            Math.max(1, config.getInt("database.retry-delay")) * 1000L, getLogger());
 
         // Enregistrement de la commande (assurez-vous de déclarer la commande dans plugin.yml)
         this.getCommand("shnetworklevel").setExecutor(this);
@@ -146,6 +146,13 @@ public class SHNetworkLevel extends JavaPlugin {
         if (expansion != null) {
             expansion.unregister();
             expansion = null;
+        }
+        // Changements déjà demandés écrits avant de fermer la base
+        if (levels != null) {
+            Set<String> lost = levels.close(5);
+            if (!lost.isEmpty()) {
+                getLogger().severe("Arrêt pendant que la base ne répondait pas, changements de niveau perdus pour : " + String.join(", ", lost));
+            }
         }
         // Fermeture propre du pool de connexions
         if (dataSource != null && !dataSource.isClosed()) {
@@ -253,7 +260,13 @@ public class SHNetworkLevel extends JavaPlugin {
                 }
                 final String playerName = target.name();
 
-                PlayerData data = getPlayerData(playerName); // Cet appel est maintenant dans le thread async
+                PlayerData data;
+                try {
+                    data = levels.load(playerName).get(15, TimeUnit.SECONDS);
+                } catch (InterruptedException | ExecutionException | TimeoutException e) {
+                    databaseError(sender, "Lecture du niveau de " + playerName + " impossible", e);
+                    return;
+                }
                 String msgTemplate = msg("info", "&aInfos pour %player%: Niveau %level%, Exp %exp%/%expneeded%");
                 final int expNeeded = getExpForNextLevel(data.level);
 
@@ -443,13 +456,13 @@ public class SHNetworkLevel extends JavaPlugin {
     }
 
     /**
-     * Commandes exp et level (give, take, set) : calcul, écriture en base, puis messages et récompenses.
-     * Les valeurs du cache sont modifiées puis réécrites (REPLACE).
+     * Commandes exp et level (give, take, set) : calcul et écriture en base sur le fil des niveaux, dans l'ordre des
+     * commandes, puis messages et récompenses sur le fil principal.
      */
     private void changeAsync(CommandSender sender, String kind, String action, String targetNameInput, int amount, int bonusPercent) {
         final String usageKey = "usage." + kind;
         final String usageDefault = "&cUsage: /shnetworklevel " + kind + " <give/take/set> <player> <number>";
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+        levels.execute(() -> {
             final Target target = resolveTarget(targetNameInput);
             if (target == null) {
                 Bukkit.getScheduler().runTask(this, () -> {
@@ -464,72 +477,78 @@ public class SHNetworkLevel extends JavaPlugin {
                 ? LevelRules.applyExp(data, action, amount, this::getExpForNextLevel)
                 : LevelRules.applyLevel(data, action, amount);
 
-            final int oldLevel;
-            final int newLevel;
-            final int newExp;
-            final PlayerData data = getPlayerData(playerName); // Expérience actuelle conservée par la commande level
-            oldLevel = data.level; // Pour la comparaison après modification
-            if (!change.test(data)) {
-                Bukkit.getScheduler().runTask(this, () -> {
-                    sender.sendMessage(ChatColor.translateAlternateColorCodes('&', msg(usageKey, usageDefault)));
-                });
-                return;
-            }
-
-            // Mise à jour de la base de données
-            try (Connection connection = dataSource.getConnection();
-                 PreparedStatement ps = connection.prepareStatement("REPLACE INTO shnetworklevel (name, level, exp) VALUES (?, ?, ?)")) {
-                ps.setString(1, playerName);
-                ps.setInt(2, data.level);
-                ps.setInt(3, data.exp);
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                databaseError(sender, playerName, e);
-                return; // Stopper si la DB échoue
-            }
-            newLevel = data.level;
-            newExp = data.exp;
-
-            Bukkit.getScheduler().runTask(this, () -> {
-                String msgKey = kind + "-" + (action.equals("give") ? "given" : action.equals("take") ? "taken" : "set");
-                String msgTemplate = msg(msgKey, "&aCommande exécutée.");
-                final String formattedMsg = msgTemplate.replace("%player%", targetNameInput) // Utiliser le nom tapé par l'admin
-                    .replace("%amount%", String.valueOf(amount))
-                    .replace("%bonus%", bonusText(bonusPercent));
-                // La console (votes, quêtes, site) en lance des centaines par jour : pas de compte rendu, seulement les erreurs
-                final boolean console = sender instanceof ConsoleCommandSender || sender instanceof RemoteConsoleCommandSender;
-                if (!console) {
-                    sender.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedMsg));
+            levels.change(playerName, change, new LevelStore.Outcome() {
+                @Override
+                public void done(PlayerData before, PlayerData after) {
+                    announceChange(sender, kind, action, targetNameInput, amount, bonusPercent, target, before.level, after);
                 }
 
-                final Player online = onlinePlayer(target);
-                // Si le level a augmenté (give, ou set d'exp/de niveau plus élevé) : notifier et récompenser le joueur
-                if (newLevel > oldLevel) {
-                    if (online != null) {
-                        // Le message de niveau suffit : pas de barre d'exp pour ce gain ni pour ceux qui l'ont précédé
-                        expBar.cancel(online);
-                    }
-                    for (int lvl = oldLevel + 1; lvl <= newLevel; lvl++) {
-                        String lvlMsgTemplate = msg("level-up", "&eFélicitations %player% ! Vous êtes passé au niveau %level% !");
-                        final String formattedLvlMsg = lvlMsgTemplate.replace("%player%", playerName) // Utiliser le nom canonique
-                            .replace("%level%", String.valueOf(lvl));
-
-                        if (!console && (!(sender instanceof Player) || !((Player) sender).getName().equals(playerName))) {
-                            sender.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedLvlMsg));
-                        }
-
-                        if (online != null) {
-                            online.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedLvlMsg));
-                            playLevelUpSound(online);
-                            executeRewardCommands(online, lvl);
-                        }
-                    }
-                } else if (online != null && kind.equals("exp") && action.equals("give") && amount > 0) {
-                    // Gain d'exp sans niveau : où il en est du niveau suivant
-                    expBar.gain(online, newLevel, newExp);
+                @Override
+                public void invalid() {
+                    runMain(() -> send(sender, msg(usageKey, usageDefault)));
                 }
-                evictIfOffline(target.offline(), playerName);
+
+                @Override
+                public void abandoned(Exception cause) {
+                    databaseError(sender, "Changement de niveau de " + playerName + " abandonné, la base ne répond pas ("
+                        + kind + " " + action + " " + amount + ")", cause);
+                }
             });
+        });
+    }
+
+    /** Sur le fil principal ; rien pendant l'arrêt du plugin, qui ne planifie plus de tâche. */
+    private void runMain(Runnable task) {
+        if (isEnabled()) {
+            Bukkit.getScheduler().runTask(this, task);
+        }
+    }
+
+    /** Compte rendu d'un changement écrit en base : message à l'expéditeur, niveaux gagnés, barre d'exp. */
+    private void announceChange(CommandSender sender, String kind, String action, String targetNameInput, int amount, int bonusPercent,
+                                Target target, int oldLevel, PlayerData after) {
+        final String playerName = target.name();
+        final int newLevel = after.level;
+        final int newExp = after.exp;
+        runMain(() -> {
+            String msgKey = kind + "-" + (action.equals("give") ? "given" : action.equals("take") ? "taken" : "set");
+            String msgTemplate = msg(msgKey, "&aCommande exécutée.");
+            final String formattedMsg = msgTemplate.replace("%player%", targetNameInput) // Utiliser le nom tapé par l'admin
+                .replace("%amount%", String.valueOf(amount))
+                .replace("%bonus%", bonusText(bonusPercent));
+            // La console (votes, quêtes, site) en lance des centaines par jour : pas de compte rendu, seulement les erreurs
+            final boolean console = sender instanceof ConsoleCommandSender || sender instanceof RemoteConsoleCommandSender;
+            if (!console) {
+                sender.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedMsg));
+            }
+
+            final Player online = onlinePlayer(target);
+            // Si le level a augmenté (give, ou set d'exp/de niveau plus élevé) : notifier et récompenser le joueur
+            if (newLevel > oldLevel) {
+                if (online != null) {
+                    // Le message de niveau suffit : pas de barre d'exp pour ce gain ni pour ceux qui l'ont précédé
+                    expBar.cancel(online);
+                }
+                for (int lvl = oldLevel + 1; lvl <= newLevel; lvl++) {
+                    String lvlMsgTemplate = msg("level-up", "&eFélicitations %player% ! Vous êtes passé au niveau %level% !");
+                    final String formattedLvlMsg = lvlMsgTemplate.replace("%player%", playerName) // Utiliser le nom canonique
+                        .replace("%level%", String.valueOf(lvl));
+
+                    if (!console && (!(sender instanceof Player) || !((Player) sender).getName().equals(playerName))) {
+                        sender.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedLvlMsg));
+                    }
+
+                    if (online != null) {
+                        online.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedLvlMsg));
+                        playLevelUpSound(online);
+                        executeRewardCommands(online, lvl);
+                    }
+                }
+            } else if (online != null && kind.equals("exp") && action.equals("give") && amount > 0) {
+                // Gain d'exp sans niveau : où il en est du niveau suivant
+                expBar.gain(online, newLevel, newExp);
+            }
+            evictIfOffline(target.offline(), playerName);
         });
     }
 
@@ -571,13 +590,13 @@ public class SHNetworkLevel extends JavaPlugin {
         return line.replace("%nom%", source.name()).replace("%pourcentage%", String.valueOf(source.percent()));
     }
 
-    private void databaseError(CommandSender sender, String playerName, SQLException e) {
-        getLogger().severe("Erreur lors de la mise à jour des données pour " + playerName + ": " + e.getMessage());
-        e.printStackTrace();
-        // Envoyer un message d'erreur à l'admin est une bonne idée ici aussi
-        Bukkit.getScheduler().runTask(this, () -> {
-            sender.sendMessage(ChatColor.RED + "Une erreur de base de données est survenue. Veuillez vérifier la console.");
-        });
+    /** Une ligne en console, et un mot à l'expéditeur si c'est un joueur. */
+    private void databaseError(CommandSender sender, String what, Exception e) {
+        Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
+        getLogger().severe(what + " : " + (cause.getMessage() == null ? cause : cause.getMessage()));
+        if (sender instanceof Player) {
+            runMain(() -> send(sender, msg("database-error", "&cLa base de données ne répond pas, rien n'a été changé.")));
+        }
     }
 
     /**
@@ -678,82 +697,30 @@ public class SHNetworkLevel extends JavaPlugin {
         playLevelUpSound(player);
     }
 
-    /** Cache des joueurs (clé : pseudo). */
-    ConcurrentHashMap<String, PlayerData> cache() {
-        return playerCache;
-    }
-
     /** Valeurs d'un joueur sans ligne en base. */
     PlayerData defaults() {
         return new PlayerData(getConfig().getInt("default-values.level", 0), getConfig().getInt("default-values.exp", 0));
     }
 
     /**
-     * Récupère (ou crée) les données d'un joueur en base et les met en cache.
-     * Cette méthode peut effectuer des opérations de base de données et doit être appelée de manière asynchrone
-     * si elle est appelée depuis le thread principal et que le joueur n'est pas en cache.
-     */
-    PlayerData getPlayerData(String playerName) {
-        PlayerData cached = playerCache.get(playerName);
-        if (cached != null) {
-            return cached;
-        }
-        PlayerData data = defaults();
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement ps = connection.prepareStatement("SELECT level, exp FROM shnetworklevel WHERE name = ?")) {
-            ps.setString(1, playerName);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                data.level = rs.getInt("level");
-                data.exp = rs.getInt("exp");
-            } else {
-                // Initialisation par défaut si le joueur n'est pas dans la DB
-                data.level = getConfig().getInt("default-values.level", 0);
-                data.exp = getConfig().getInt("default-values.exp", 0);
-                // Insérer le nouveau joueur dans la base de données
-                try (PreparedStatement insertPs = connection.prepareStatement(
-                    "INSERT INTO shnetworklevel (name, level, exp) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE level=VALUES(level), exp=VALUES(exp)")) {
-                    insertPs.setString(1, playerName);
-                    insertPs.setInt(2, data.level);
-                    insertPs.setInt(3, data.exp);
-                    insertPs.executeUpdate();
-                }
-            }
-            // Mettre en cache seulement après une lecture/écriture réussie
-            playerCache.put(playerName, data);
-        } catch (SQLException e) {
-            getLogger().severe("Impossible de récupérer ou d'initialiser les données pour " + playerName + ": " + e.getMessage());
-            e.printStackTrace();
-            // Retourner un objet PlayerData par défaut en cas d'erreur pour éviter les NullPointerExceptions
-            // mais ne pas le mettre en cache pour qu'une nouvelle tentative puisse être faite.
-            data.level = getConfig().getInt("default-values.level", 0); // Valeurs par défaut
-            data.exp = getConfig().getInt("default-values.exp", 0);
-            return data; // Retourner des données par défaut pour éviter de planter
-        }
-        return data;
-    }
-
-    /**
      * Pour PlaceholderAPI : jamais de requête SQL sur le thread principal. Un joueur pas encore en cache est
-     * chargé en tâche de fond (valeurs par défaut en attendant) ; les autres threads lisent directement la base.
+     * chargé en tâche de fond (valeurs par défaut en attendant) ; les autres threads attendent sa lecture.
      */
     private PlayerData cachedData(String playerName) {
-        PlayerData cached = playerCache.get(playerName);
+        PlayerData cached = levels.cached(playerName);
         if (cached != null) {
             return cached;
         }
         // Vrai aussi sur les fils de monde quand les mondes tournent en parallèle : aucun SQL sur un fil de tick
         if (!Bukkit.isPrimaryThread()) {
-            return getPlayerData(playerName);
+            try {
+                return levels.load(playerName).get(2, TimeUnit.SECONDS);
+            } catch (InterruptedException | ExecutionException | TimeoutException e) {
+                return defaults(); // affichage seulement : rien n'est gardé ni écrit
+            }
         }
         if (isEnabled() && loading.add(playerName)) {
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                try {
-                    getPlayerData(playerName);
-                } finally {
-                    loading.remove(playerName);
-                }
-            });
+            levels.load(playerName).whenComplete((data, error) -> loading.remove(playerName));
         }
         return defaults();
     }
@@ -764,7 +731,7 @@ public class SHNetworkLevel extends JavaPlugin {
      */
     private void evictIfOffline(OfflinePlayer target, String playerName) {
         if (!target.isOnline()) {
-            playerCache.remove(playerName);
+            levels.forget(playerName);
         }
     }
 
@@ -779,9 +746,8 @@ public class SHNetworkLevel extends JavaPlugin {
             }
             // Thread asynchrone : les données sont en cache avant le premier placeholder. Attente bornée pour
             // qu'une base indisponible ne retarde pas la connexion (le chargement continue alors en arrière-plan).
-            CompletableFuture<PlayerData> future = CompletableFuture.supplyAsync(() -> getPlayerData(event.getName()));
             try {
-                future.get(2, TimeUnit.SECONDS);
+                levels.load(event.getName()).get(2, TimeUnit.SECONDS);
             } catch (Exception ignored) {
                 // Repris par onJoin
             }
@@ -790,12 +756,14 @@ public class SHNetworkLevel extends JavaPlugin {
         @EventHandler
         public void onJoin(PlayerJoinEvent event) {
             final String playerName = event.getPlayer().getName();
-            // Charger les données de manière asynchrone pour ne pas ralentir la connexion
-            Bukkit.getScheduler().runTaskAsynchronously(SHNetworkLevel.this, () -> {
-                getPlayerData(playerName); // Cela va charger depuis la DB et mettre en cache si pas déjà fait
+            // Chargées hors du fil principal si la connexion ne l'a pas déjà fait
+            levels.load(playerName).whenComplete((data, error) -> {
+                if (error != null) {
+                    getLogger().warning("Lecture du niveau de " + playerName + " impossible : " + error.getMessage());
+                }
                 // Parti pendant le chargement : l'événement de départ est déjà passé, l'entrée resterait en cache
                 if (!event.getPlayer().isOnline()) {
-                    playerCache.remove(playerName);
+                    levels.forget(playerName);
                 }
             });
         }
@@ -808,7 +776,7 @@ public class SHNetworkLevel extends JavaPlugin {
             // Retirer du cache pour libérer de la mémoire.
             bonusCarry.remove(playerName);
             expBar.forget(event.getPlayer().getUniqueId());
-            playerCache.remove(playerName);
+            levels.forget(playerName);
         }
     }
 

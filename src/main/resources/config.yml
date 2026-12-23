@@ -46,6 +46,10 @@ database:
   database: minecraft
   username: utilisateur
   password: "CHANGE_ME"
+  # Quand la base ne répond pas : nouveaux essais d'un changement de niveau ou d'exp, et secondes avant chacun. Au-delà, il
+  # est abandonné avec une ligne en console. Rien n'est jamais écrit à partir d'une lecture ratée.
+  retry-attempts: 3
+  retry-delay: 10
 
 # Variables de progression
 progression:

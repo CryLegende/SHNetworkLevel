@@ -8,6 +8,7 @@ no-permission: "&8&l« &f&lSH &8&l» &fCommande inconnue, essayer autre chose."
 invalid-number: "&cLe nombre fourni est invalide."
 invalid-number-positive: "&cLe niveau doit être un nombre positif ou nul."
 player-not-found: "&cLe joueur '%player%' n'a pas été trouvé ou n'a jamais joué."
+database-error: "&7&l« &c&lSH &8&l» &7La base de données &cne répond pas&7, rien n'a été changé."
 usage:
   list: "&7&l« &e&lSH &8&l» &7Usage: &e/shnetworklevel <%subcommands%>"
   exp: "&7&l« &e&lSH &8&l» &7Usage: &e/shnetworklevel exp <give/take/set> <player> <number>"
