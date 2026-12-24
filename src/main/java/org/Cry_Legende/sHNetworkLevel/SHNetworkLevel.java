@@ -38,6 +38,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -316,7 +317,13 @@ public class SHNetworkLevel extends JavaPlugin {
 
     /** Texte de messages.yml, celui du jar si le fichier du serveur ne l'a pas. */
     String msg(String path) {
-        return messages.getString(path, path);
+        return text(messages, path);
+    }
+
+    /** getString(clé) lit le fichier du serveur puis celui du jar ; getString(clé, défaut) ignorerait celui du jar. */
+    static String text(ConfigurationSection messages, String path) {
+        String text = messages.getString(path);
+        return text != null ? text : path;
     }
 
     /** config.yml tel que lu au démarrage ou au dernier /shnetworklevel reload réussi. */
@@ -705,8 +712,8 @@ public class SHNetworkLevel extends JavaPlugin {
      * Joue le son de level-up pour le joueur (récompense de la charte des sons). Vide ou « none » : aucun son.
      */
     private void playLevelUpSound(Player player) {
-        String soundName = getConfig().getString("sounds.levelup.sound", "");
-        if (soundName.isBlank() || soundName.strip().equalsIgnoreCase("none")) return;
+        String soundName = getConfig().getString("sounds.levelup.sound");
+        if (soundName == null || soundName.isBlank() || soundName.strip().equalsIgnoreCase("none")) return;
         Sound sound = NomsJeu.son(soundName, getLogger(), "config.yml, sounds.levelup.sound");
         if (sound != null) {
             player.playSound(player.getLocation(), sound, (float) getConfig().getDouble("sounds.levelup.volume", 0.5),
