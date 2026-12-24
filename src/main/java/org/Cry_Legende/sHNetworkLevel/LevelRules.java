@@ -10,10 +10,6 @@ final class LevelRules {
     private LevelRules() {
     }
 
-    static boolean validAction(String action) {
-        return action.equals("give") || action.equals("take") || action.equals("set");
-    }
-
     /**
      * Applique give, take ou set sur l'exp. Un give et un set font monter de niveau tant que l'exp atteint le seuil.
      *
@@ -21,17 +17,23 @@ final class LevelRules {
      * @return faux si l'action est inconnue (rien n'est modifié)
      */
     static boolean applyExp(PlayerData data, String action, int amount, IntUnaryOperator needed) {
+        // En long : un très gros gain ne repasse pas sous zéro
+        long exp;
         if (action.equals("give")) {
-            data.exp += amount;
-            levelUp(data, needed);
+            exp = Math.max(0L, (long) data.exp + amount);
         } else if (action.equals("take")) {
-            data.exp = Math.max(data.exp - amount, 0);
+            exp = Math.max(0L, (long) data.exp - amount);
         } else if (action.equals("set")) {
-            data.exp = Math.max(0, amount);
-            levelUp(data, needed);
+            exp = Math.max(0, amount);
         } else {
             return false;
         }
+        if (!action.equals("take")) {
+            for (int step; exp >= (step = needed.applyAsInt(data.level)); data.level++) {
+                exp -= step;
+            }
+        }
+        data.exp = (int) Math.min(Integer.MAX_VALUE, exp);
         return true;
     }
 
@@ -42,7 +44,7 @@ final class LevelRules {
      */
     static boolean applyLevel(PlayerData data, String action, int amount) {
         if (action.equals("give")) {
-            data.level += amount;
+            data.level = (int) Math.min(Integer.MAX_VALUE, (long) data.level + amount);
         } else if (action.equals("take")) {
             data.level = Math.max(0, data.level - amount);
         } else if (action.equals("set")) {
@@ -72,13 +74,6 @@ final class LevelRules {
         long given = (long) Math.floor(total + 1e-9);
         double rest = Math.max(0.0, total - given);
         return new Boost((int) Math.min(Integer.MAX_VALUE, given), rest < 1e-9 ? 0.0 : rest);
-    }
-
-    private static void levelUp(PlayerData data, IntUnaryOperator needed) {
-        while (data.exp >= needed.applyAsInt(data.level)) {
-            data.exp -= needed.applyAsInt(data.level);
-            data.level++;
-        }
     }
 
     /**

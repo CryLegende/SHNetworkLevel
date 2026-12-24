@@ -1,8 +1,9 @@
 package org.Cry_Legende.sHNetworkLevel;
 
 import me.clip.placeholderapi.PlaceholderAPI;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.Cry_Legende.socle.Couleurs;
 import org.bukkit.Bukkit;
-import org.bukkit.ChatColor;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 
@@ -101,7 +102,7 @@ final class CosmeticBonus {
         if (result == null || result.equals(placeholder)) {
             return false;
         }
-        String plain = ChatColor.stripColor(ChatColor.translateAlternateColorCodes('&', result)).strip();
+        String plain = PlainTextComponentSerializer.plainText().serialize(Couleurs.composant(result)).strip();
         return !plain.isEmpty() && !emptyValues.contains(plain.toLowerCase(Locale.ROOT));
     }
 }

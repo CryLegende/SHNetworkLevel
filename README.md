@@ -6,7 +6,7 @@
 
 *Niveau de network partagé entre les serveurs (exp et niveaux en MariaDB), avec placeholders.*
 
-<img src="https://img.shields.io/badge/Paper-26.3-f2a900?style=for-the-badge" alt="Paper 26.3"> <img src="https://img.shields.io/badge/Java-25-e76f00?style=for-the-badge" alt="Java 25"> <img src="https://img.shields.io/badge/SkyHand-Opale%20%C2%B7%20Lobby-3aa655?style=for-the-badge" alt="SkyHand Opale · Lobby">
+<img src="https://img.shields.io/badge/Paper-26.4-f2a900?style=for-the-badge" alt="Paper 26.4"> <img src="https://img.shields.io/badge/Java-25-e76f00?style=for-the-badge" alt="Java 25"> <img src="https://img.shields.io/badge/SkyHand-Opale%20%C2%B7%20Lobby-3aa655?style=for-the-badge" alt="SkyHand Opale · Lobby">
 
 </div>
 
@@ -31,7 +31,7 @@ Utilisé sur : **Opale · Lobby**.
 | `/shnetworklevel info <joueur>` | — | Niveau et exp du joueur. | `shnetworklevel.admin.info` |
 | `/shnetworklevel reload` | — | Recharge `config.yml` et `messages.yml` ; si l'un est invalide, rien ne change et le message donne le fichier et l'erreur. `database` demande un redémarrage. | `shnetworklevel.admin.reload` |
 
-Toutes marchent depuis la console : d'autres plugins lancent `shnetworklevel exp give <joueur> <nombre>` pour leurs récompenses. Depuis la console, `give`, `take` et `set` ne répondent qu'en cas d'erreur. `/shnetworklevel` sans argument donne une ligne d'usage limitée aux sous-commandes autorisées.
+Un pseudo qui n'a jamais joué est refusé, comme un nombre négatif ou un niveau au-dessus de 1 000. Toutes marchent depuis la console : d'autres plugins lancent `shnetworklevel exp give <joueur> <nombre>` pour leurs récompenses. Depuis la console, `give`, `take` et `set` ne répondent qu'en cas d'erreur. `/shnetworklevel` sans argument donne une ligne d'usage limitée aux sous-commandes autorisées.
 
 ## Permissions
 
@@ -47,7 +47,7 @@ Placeholders : `%shnetworklevel_level%`, `%shnetworklevel_exp%`, `%shnetworkleve
 
 ## Bonus des cosmétiques
 
-Chaque cosmétique équipé ajoute un pourcentage à l'exp gagnée (section `bonus` de `config.yml` : +5 % pour un titre, +5 % pour un compagnon, +5 % pour des particules, donc +15 % avec les trois). Une source est un placeholder : elle compte quand il rend autre chose qu'un texte vide ou qu'une des `valeurs-vides` (`%shtitres_id%`, `%shcompagnons_current_pet_type%`, `%playerparticles_active_amount%`). Sans PlaceholderAPI ou sans le plugin du placeholder, elle ne compte pas.
+Chaque cosmétique équipé ajoute un pourcentage à l'exp gagnée (section `bonus` de `config.yml` : +5 % pour un titre, +5 % pour un compagnon, +5 % pour des particules, donc +15 % avec les trois). Une source est un placeholder : elle compte quand il rend autre chose qu'un texte vide ou qu'une des `valeurs-vides` (`%shtitres_id%`, `%shcompagnons_current_pet_type%`, `%shparticules_amount%`). Sans PlaceholderAPI ou sans le plugin du placeholder, elle ne compte pas.
 
 - Le bonus s'applique à `exp give` lancé par la console (les récompenses des autres plugins) pour un joueur connecté sur ce serveur. Une commande tapée par un joueur donne le nombre exact.
 - Les fractions ne se perdent pas : +1 avec 15 % donne 1, et la septième fois 2. Elles sont gardées jusqu'à la déconnexion.
@@ -70,13 +70,13 @@ Quand un joueur connecté sur ce serveur gagne de l'exp de network sans changer 
 
 Sous le ou les messages de niveau, une ligne (`level-up-next`) donne le niveau atteint et l'exp qui manque pour le suivant.
 
-À chaque niveau gagné, le joueur reçoit le message `level-up` de `messages.yml`, entend le son de `sounds.levelup` et les commandes de `rewards` sont exécutées pour lui. Un joueur hors ligne n'en reçoit pas.
+À chaque niveau gagné, le joueur reçoit le message `level-up` de `messages.yml`, entend le son de `sounds.levelup` et les commandes de `rewards` sont exécutées pour lui (`levelup-commands` à chaque niveau, ou `rewards.<niveau>.commands` pour un niveau précis). Un joueur hors ligne n'en reçoit pas.
 
 ## Plusieurs serveurs
 
-Les niveaux sont dans une base commune à tous les serveurs (table `shnetworklevel`, une ligne par pseudo). Le plugin garde les valeurs du joueur en cache et les réécrit en entier à chaque commande.
+Les niveaux sont dans une base commune à tous les serveurs (table `shnetworklevel`, une ligne par pseudo). Le cache ne sert qu'à l'affichage : chaque changement part de la ligne lue en base à l'instant, et ne l'écrit que si elle n'a pas bougé entre-temps, sinon il repart de sa nouvelle valeur. Deux serveurs qui donnent de l'exp au même joueur au même moment ne perdent donc rien, et la récompense d'un niveau n'est donnée qu'une fois.
 
-Un seul fil lit et écrit la base, dans l'ordre des commandes : deux gains du même joueur au même instant s'ajoutent, et la récompense d'un niveau n'est donnée qu'une fois. Quand la base ne répond pas, un changement est rejoué `database.retry-attempts` fois (3 par défaut), toutes les `database.retry-delay` secondes (10), puis abandonné avec une ligne en console ; les changements suivants du même joueur l'attendent, ceux des autres passent. Une lecture ratée n'est jamais écrite : le niveau d'un joueur ne peut pas revenir à 0 à cause d'une panne.
+Un seul fil lit et écrit la base, dans l'ordre des commandes. Quand la base ne répond pas, un changement est rejoué `database.retry-attempts` fois (3 par défaut), toutes les `database.retry-delay` secondes (10), puis abandonné avec une ligne en console ; les changements suivants du même joueur l'attendent, ceux des autres passent. Une lecture ratée n'est jamais écrite : le niveau d'un joueur ne peut pas revenir à 0 à cause d'une panne.
 
 ## Configuration
 

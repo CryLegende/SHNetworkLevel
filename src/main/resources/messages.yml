@@ -1,12 +1,13 @@
 # Messages de SHNetworkLevel. Codes couleur avec '&'.
 # Variables : %player%, %amount%, %level%, %exp%, %expneeded%, %progressbar% selon le message,
-# %subcommands% (usage.list : sous-commandes autorisées), %file% et %error% (reload-failed),
+# %subcommands% (usage.list : sous-commandes autorisées), %max% (level-too-high), %file% et %error% (reload-failed),
 # %bonus% (exp-given : texte bonus.texte du bonus des cosmétiques, vide sans bonus),
 # %level%, %exp%, %expneeded% et %progressbar% (barre-action : niveau, exp actuelle, exp du niveau suivant, progress bar).
 
 no-permission: "&8&l« &f&lSH &8&l» &fCommande inconnue, essayer autre chose."
 invalid-number: "&cLe nombre fourni est invalide."
 invalid-number-positive: "&cLe niveau doit être un nombre positif ou nul."
+level-too-high: "&7&l« &c&lSH &8&l» &7Un niveau tapé dans une commande ne dépasse pas &c%max%&7."
 player-not-found: "&cLe joueur '%player%' n'a pas été trouvé ou n'a jamais joué."
 database-error: "&7&l« &c&lSH &8&l» &7La base de données &cne répond pas&7, rien n'a été changé."
 usage:

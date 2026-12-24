@@ -3,7 +3,6 @@ package org.Cry_Legende.sHNetworkLevel;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
@@ -13,30 +12,32 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID; // Importation nécessaire pour getUniqueId
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
+import java.util.logging.Level;
 
+import org.Cry_Legende.socle.Couleurs;
 import org.Cry_Legende.socle.FichierConfig;
 import org.Cry_Legende.socle.NomsJeu;
+import org.Cry_Legende.socle.Socle;
 import org.bukkit.Bukkit;
-import org.bukkit.ChatColor;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.Sound;
 import org.bukkit.command.Command;
+import org.bukkit.command.CommandException;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.RemoteConsoleCommandSender;
 import org.bukkit.entity.Player;
-import org.bukkit.event.Listener;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -53,6 +54,8 @@ public class SHNetworkLevel extends JavaPlugin {
     private SHNetworkLevelPlaceholderExpansion expansion;
     // Textes de messages.yml, remplacés d'un bloc à chaque chargement
     private volatile YamlConfiguration messages = new YamlConfiguration();
+    // Exp demandée à chaque niveau (section progression), relue au reload
+    private volatile Progression progression;
     // Bonus des cosmétiques équipés (section bonus), relu au reload
     private volatile CosmeticBonus bonus = CosmeticBonus.NONE;
     // Fraction d'exp de bonus pas encore donnée, par joueur connecté
@@ -61,6 +64,8 @@ public class SHNetworkLevel extends JavaPlugin {
     private final ExpActionBar expBar = new ExpActionBar(this);
 
     private static final String MESSAGES_FILE = "messages.yml";
+    /** Plus haut niveau qu'une commande peut écrire : chaque niveau gagné envoie son message, son son et ses récompenses. */
+    private static final int MAX_LEVEL = 1000;
     /** Sections de contenu de config.yml : les exemples du jar n'y sont jamais ajoutés. */
     private static final String[] CONFIG_CONTENT = {"rewards", "bonus.sources"};
     // config.yml tel que lu au démarrage ou au dernier reload réussi (options nouvelles du jar ajoutées au fichier)
@@ -68,13 +73,7 @@ public class SHNetworkLevel extends JavaPlugin {
 
     @Override
     public void onEnable() {
-        // Un chargement à chaud (plugman load) n'enregistre pas les permissions de plugin.yml : on les déclare ici
-        org.bukkit.plugin.PluginManager pluginManager = getServer().getPluginManager();
-        for (org.bukkit.permissions.Permission permission : getPluginMeta().getPermissions()) {
-            if (pluginManager.getPermission(permission.getName()) == null) {
-                pluginManager.addPermission(permission);
-            }
-        }
+        Socle.demarrer(this);
         // config.yml créé s'il manque et complété des options nouvelles du jar ; illisible : valeurs du jar
         try {
             this.config = FichierConfig.charger(this, "config.yml", CONFIG_CONTENT);
@@ -82,53 +81,54 @@ public class SHNetworkLevel extends JavaPlugin {
             getLogger().warning("config.yml illisible, valeurs du jar utilisées : " + e.getMessage());
             this.config = jarFile("config.yml");
         }
-        loadMessages();
+        try {
+            messages = FichierConfig.charger(this, MESSAGES_FILE);
+        } catch (IOException | InvalidConfigurationException e) {
+            getLogger().warning("messages.yml illisible, textes du jar utilisés : " + e.getMessage());
+            messages = jarFile(MESSAGES_FILE);
+        }
         FileConfiguration config = getConfig();
+        try {
+            progression = Progression.read(config.getConfigurationSection("progression"));
+        } catch (IllegalArgumentException e) {
+            getLogger().severe("config.yml, " + e.getMessage() + ". Progression du jar utilisée.");
+            progression = Progression.read(jarFile("config.yml").getConfigurationSection("progression"));
+        }
         bonus = CosmeticBonus.read(config.getConfigurationSection("bonus"));
 
-        // Récupération des paramètres de connexion à la base de données depuis la config
         String host = config.getString("database.host", "localhost");
         int port = config.getInt("database.port", 3306);
         String database = config.getString("database.database", "minecraft");
         String username = config.getString("database.username", "root");
         String password = config.getString("database.password", "");
 
-        // Construction de l'URL JDBC en utilisant le driver MariaDB et l'option autoReconnect
-        String jdbcUrl = "jdbc:mariadb://" + host + ":" + port + "/" + database + "?autoReconnect=true";
+        String jdbcUrl = "jdbc:mariadb://" + host + ":" + port + "/" + database;
 
-        // Configuration de HikariCP
         HikariConfig hikariConfig = new HikariConfig();
         hikariConfig.setJdbcUrl(jdbcUrl);
         hikariConfig.setUsername(username);
         hikariConfig.setPassword(password);
         hikariConfig.setDriverClassName("org.mariadb.jdbc.Driver");
-        // Test de validité de la connexion
-        hikariConfig.setConnectionTestQuery("SELECT 1");
-        // Pool nommé (il apparaît sous ce nom dans la console) : 2 connexions gardées, jusqu'à 10 en pointe,
-        // celles en trop fermées après 5 minutes d'inactivité
+        // Nom du pool dans la console. Un seul fil se sert de la base : la deuxième connexion dépanne
         hikariConfig.setPoolName("SHNetworkLevel");
-        hikariConfig.setMinimumIdle(2);
-        hikariConfig.setMaximumPoolSize(10);
-        hikariConfig.setIdleTimeout(300000);
+        hikariConfig.setMinimumIdle(1);
+        hikariConfig.setMaximumPoolSize(2);
         // Base absente : l'erreur arrive vite, le changement est rejoué plus tard (database.retry-attempts)
         hikariConfig.setConnectionTimeout(5000);
+        // Base absente au démarrage : dite juste après, le plugin l'attend
+        hikariConfig.setInitializationFailTimeout(-1);
 
         dataSource = new HikariDataSource(hikariConfig);
 
-        // Création de la table si elle n'existe pas
         SqlLevels table = new SqlLevels(dataSource);
         try {
-            table.createTable();
+            table.open().close();
         } catch (SQLException e) {
-            getLogger().severe("Impossible de créer ou vérifier la table shnetworklevel !");
-            e.printStackTrace();
-            getServer().getPluginManager().disablePlugin(this);
-            return;
+            getLogger().severe("Base de données injoignable (section database de config.yml), nouvel essai à chaque demande : " + e.getMessage());
         }
         levels = new LevelStore(table, this::defaults, Math.max(0, config.getInt("database.retry-attempts")),
             Math.max(1, config.getInt("database.retry-delay")) * 1000L, getLogger());
 
-        // Enregistrement de la commande (assurez-vous de déclarer la commande dans plugin.yml)
         this.getCommand("shnetworklevel").setExecutor(this);
 
         // Enregistrement du Listener pour charger/décharger les données en cache
@@ -170,7 +170,7 @@ public class SHNetworkLevel extends JavaPlugin {
     }
 
     private void send(CommandSender sender, String text) {
-        sender.sendMessage(ChatColor.translateAlternateColorCodes('&', text));
+        sender.sendMessage(Couleurs.composant(text));
     }
 
     // Traitement de la commande /shnetworklevel : exp, level, info et reload, chacune avec sa permission
@@ -182,109 +182,95 @@ public class SHNetworkLevel extends JavaPlugin {
             return true;
         }
         if (!can(sender, sub)) {
-            send(sender, msg("no-permission", "&cVous n'avez pas la permission d'exécuter cette commande."));
+            send(sender, msg("no-permission"));
             return true;
         }
 
         if (sub.equals("reload")) {
             if (reloadFiles(sender)) {
-                send(sender, msg("reload-done", "&7&l« &a&lSH &8&l» &7Configuration &arechargée&7."));
+                send(sender, msg("reload-done"));
             }
             return true;
         }
 
-        if (sub.equals("exp")) {
-            if (args.length != 4) {
-                send(sender, msg("usage.exp", "&cUsage: /shnetworklevel exp <give/take/set> <player> <number>"));
-                return true;
-            }
-            final String action = args[1].toLowerCase();
-            final String targetNameInput = args[2]; // Nom tapé par l'utilisateur
-            final int amount;
-            try {
-                amount = Integer.parseInt(args[3]);
-            } catch (NumberFormatException e) {
-                send(sender, msg("invalid-number", "&cLe nombre fourni est invalide."));
-                return true;
-            }
-            // Récompense donnée par la console à un joueur connecté ici : bonus de ses cosmétiques équipés
-            int given = amount;
-            int percent = 0;
-            Player rewarded = action.equals("give") && amount > 0 && !(sender instanceof Player)
-                ? Bukkit.getPlayerExact(targetNameInput) : null;
-            if (rewarded != null) {
-                percent = bonus.percent(rewarded);
-                if (percent > 0) {
-                    LevelRules.Boost boost = LevelRules.boost(amount, percent, bonusCarry.getOrDefault(rewarded.getName(), 0.0));
-                    bonusCarry.put(rewarded.getName(), boost.carry());
-                    given = boost.amount();
-                }
-            }
-            changeAsync(sender, "exp", action, targetNameInput, given, percent);
-            return true;
-
-        } else if (sub.equals("level")) {
-            if (args.length != 4) {
-                send(sender, msg("usage.level", "&cUsage: /shnetworklevel level <give/take/set> <player> <number>"));
-                return true;
-            }
-            final String action = args[1].toLowerCase();
-            final String targetNameInput = args[2];
-            final int amount;
-            try {
-                amount = Integer.parseInt(args[3]);
-                if (amount < 0) {
-                    send(sender, msg("invalid-number-positive", "&cLe niveau doit être un nombre positif ou nul."));
-                    return true;
-                }
-            } catch (NumberFormatException e) {
-                send(sender, msg("invalid-number", "&cLe nombre fourni est invalide."));
-                return true;
-            }
-            changeAsync(sender, "level", action, targetNameInput, amount, 0);
-            return true;
-
-        } else {
+        if (sub.equals("info")) {
             if (args.length != 2) {
-                send(sender, msg("usage.info", "&cUsage: /shnetworklevel info <player>"));
-                return true;
+                send(sender, msg("usage.info"));
+            } else {
+                info(sender, target(args[1]));
             }
-            final String targetNameInput = args[1];
+            return true;
+        }
 
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                final Target target = resolveTarget(targetNameInput);
-                if (target == null) {
-                    Bukkit.getScheduler().runTask(this, () -> {
-                        send(sender, msg("player-not-found", "&cLe joueur '%player%' n'a pas été trouvé ou n'a jamais joué.")
-                            .replace("%player%", targetNameInput));
-                    });
+        if (args.length != 4) {
+            send(sender, msg("usage." + sub));
+            return true;
+        }
+        final String action = args[1].toLowerCase(Locale.ROOT);
+        final Target target = target(args[2]);
+        int amount;
+        try {
+            amount = Integer.parseInt(args[3]);
+        } catch (NumberFormatException e) {
+            send(sender, msg("invalid-number"));
+            return true;
+        }
+        if (amount < 0) {
+            send(sender, msg(sub.equals("level") ? "invalid-number-positive" : "invalid-number"));
+            return true;
+        }
+        if (sub.equals("level") && amount > MAX_LEVEL) {
+            send(sender, msg("level-too-high").replace("%max%", String.valueOf(MAX_LEVEL)));
+            return true;
+        }
+        // Récompense donnée par la console à un joueur connecté ici : bonus de ses cosmétiques équipés
+        int percent = 0;
+        if (sub.equals("exp") && action.equals("give") && amount > 0 && target.online() && !(sender instanceof Player)) {
+            percent = bonus.percent(Bukkit.getPlayerExact(target.name()));
+            if (percent > 0) {
+                amount = withBonus(target.name(), amount, percent);
+            }
+        }
+        changeAsync(sender, sub, action, target, amount, percent);
+        return true;
+    }
+
+    /** Le gain avec son bonus ; la fraction d'exp qui reste attend le prochain gain du joueur. */
+    private int withBonus(String playerName, int amount, int percent) {
+        int[] given = {amount};
+        bonusCarry.compute(playerName, (name, carry) -> {
+            LevelRules.Boost boost = LevelRules.boost(amount, percent, carry == null ? 0.0 : carry);
+            given[0] = boost.amount();
+            return boost.carry();
+        });
+        return given[0];
+    }
+
+    private void info(CommandSender sender, Target target) {
+        final String playerName = target.name();
+        levels.execute(() -> {
+            if (!known(target)) {
+                playerNotFound(sender, playerName);
+                return;
+            }
+            // Relu en base : le joueur gagne aussi de l'exp sur les autres serveurs
+            levels.refresh(playerName).whenComplete((data, error) -> {
+                if (error != null) {
+                    databaseError(sender, "Lecture du niveau de " + playerName + " impossible", error);
                     return;
                 }
-                final String playerName = target.name();
-
-                PlayerData data;
-                try {
-                    data = levels.load(playerName).get(15, TimeUnit.SECONDS);
-                } catch (InterruptedException | ExecutionException | TimeoutException e) {
-                    databaseError(sender, "Lecture du niveau de " + playerName + " impossible", e);
-                    return;
-                }
-                String msgTemplate = msg("info", "&aInfos pour %player%: Niveau %level%, Exp %exp%/%expneeded%");
                 final int expNeeded = getExpForNextLevel(data.level);
-
-                final String formattedMsg = msgTemplate.replace("%player%", playerName) // Utiliser le nom canonique pour l'info
+                final String text = msg("info").replace("%player%", playerName)
                     .replace("%level%", String.valueOf(data.level))
                     .replace("%exp%", String.valueOf(data.exp))
                     .replace("%expneeded%", String.valueOf(expNeeded))
-                    .replace("%progressbar%", buildProgressBar(data.exp, expNeeded)); // Ajout de la progress bar
-
-                Bukkit.getScheduler().runTask(this, () -> {
-                    send(sender, formattedMsg);
-                    evictIfOffline(target.offline(), playerName);
+                    .replace("%progressbar%", buildProgressBar(data.exp, expNeeded));
+                runMain(() -> {
+                    send(sender, text);
+                    forgetIfAway(playerName);
                 });
             });
-            return true;
-        }
+        });
     }
 
     /** Une seule ligne d'usage, limitée aux sous-commandes que l'expéditeur peut utiliser. */
@@ -296,10 +282,10 @@ public class SHNetworkLevel extends JavaPlugin {
             }
         }
         if (allowed.isEmpty()) {
-            send(sender, msg("no-permission", "&cVous n'avez pas la permission d'exécuter cette commande."));
+            send(sender, msg("no-permission"));
             return;
         }
-        send(sender, msg("usage.list", "&7&l« &e&lSH &8&l» &7Usage: &e/shnetworklevel <%subcommands%>")
+        send(sender, msg("usage.list")
             .replace("%subcommands%", String.join("/", allowed)));
     }
 
@@ -328,24 +314,9 @@ public class SHNetworkLevel extends JavaPlugin {
         return completions;
     }
 
-    /** Texte de messages.yml (chemin sans préfixe), ou le texte donné si la clé manque partout. */
-    String msg(String path, String fallback) {
-        String value = messages.getString(path);
-        return value != null ? value : fallback;
-    }
-
-    private void loadMessages() {
-        File file = new File(getDataFolder(), MESSAGES_FILE);
-        if (!file.exists()) {
-            saveResource(MESSAGES_FILE, false);
-            migrateMessagesFromConfig(file);
-        }
-        try {
-            messages = FichierConfig.charger(this, MESSAGES_FILE);
-        } catch (IOException | InvalidConfigurationException e) {
-            getLogger().warning("messages.yml illisible, textes du jar utilisés : " + e.getMessage());
-            messages = jarFile(MESSAGES_FILE);
-        }
+    /** Texte de messages.yml, celui du jar si le fichier du serveur ne l'a pas. */
+    String msg(String path) {
+        return messages.getString(path, path);
     }
 
     /** config.yml tel que lu au démarrage ou au dernier /shnetworklevel reload réussi. */
@@ -365,35 +336,6 @@ public class SHNetworkLevel extends JavaPlugin {
     }
 
     /**
-     * Premier démarrage après la mise à jour : messages.yml est créé à partir du jar, puis les textes de l'ancienne
-     * section messages: de config.yml (ceux du serveur) y sont reportés. Cette section n'est plus lue ensuite.
-     */
-    private void migrateMessagesFromConfig(File target) {
-        File configFile = new File(getDataFolder(), "config.yml");
-        if (!configFile.isFile()) {
-            return;
-        }
-        ConfigurationSection old = YamlConfiguration.loadConfiguration(configFile).getConfigurationSection("messages");
-        if (old == null) {
-            return;
-        }
-        YamlConfiguration created = YamlConfiguration.loadConfiguration(target);
-        int moved = 0;
-        for (String key : old.getKeys(true)) {
-            if (!old.isConfigurationSection(key) && created.contains(key) && !created.isConfigurationSection(key)) {
-                created.set(key, old.get(key));
-                moved++;
-            }
-        }
-        try {
-            created.save(target);
-            getLogger().info("messages.yml créé : " + moved + " texte(s) repris de la section messages de config.yml.");
-        } catch (IOException e) {
-            getLogger().warning("messages.yml créé sans les textes de config.yml : " + e.getMessage());
-        }
-    }
-
-    /**
      * Relit config.yml et messages.yml. Si l'un des deux est invalide, rien n'est appliqué : l'ancienne configuration
      * reste en place et l'expéditeur reçoit le fichier et l'erreur. Ne touche ni au cache des joueurs ni à la base ;
      * database.* demande un redémarrage.
@@ -406,9 +348,17 @@ public class SHNetworkLevel extends JavaPlugin {
         if (newConfig == null) {
             return false;
         }
+        Progression newProgression;
+        try {
+            newProgression = Progression.read(newConfig.getConfigurationSection("progression"));
+        } catch (IllegalArgumentException e) {
+            reloadFailed(sender, "config.yml", e.getMessage());
+            return false;
+        }
         config = newConfig;
         messages = newMessages;
-        bonus = CosmeticBonus.read(getConfig().getConfigurationSection("bonus"));
+        progression = newProgression;
+        bonus = CosmeticBonus.read(newConfig.getConfigurationSection("bonus"));
         return true;
     }
 
@@ -419,62 +369,59 @@ public class SHNetworkLevel extends JavaPlugin {
         } catch (IOException | InvalidConfigurationException original) {
             // FichierConfig ajoute le nom du fichier au message : l'erreur montrée reste celle de l'analyseur
             Exception e = original.getCause() instanceof InvalidConfigurationException inner ? inner : original;
-            getLogger().severe("Rechargement annulé, " + name + " est invalide : " + e.getMessage());
-            String text = String.valueOf(e.getMessage()).strip();
-            int end = text.indexOf('\n');
-            String error = end < 0 ? text : text.substring(0, end).strip();
-            send(sender, msg("reload-failed", "&cRechargement annulé : %file% est invalide (%error%).")
-                .replace("%file%", name)
-                .replace("%error%", error.length() > 160 ? error.substring(0, 160) + "..." : error));
+            reloadFailed(sender, name, String.valueOf(e.getMessage()));
             return null;
         }
     }
 
-    /** Joueur visé par une commande : son pseudo exact et, quand il est connu de ce serveur, son profil. */
-    private record Target(String name, OfflinePlayer offline) {
+    /** Rechargement refusé : tout en console, la première ligne de l'erreur à l'expéditeur. */
+    private void reloadFailed(CommandSender sender, String name, String error) {
+        getLogger().severe("Rechargement annulé, " + name + " est invalide : " + error);
+        String line = error.strip().lines().findFirst().orElse("").strip();
+        send(sender, msg("reload-failed")
+            .replace("%file%", name)
+            .replace("%error%", line.length() > 160 ? line.substring(0, 160) + "..." : line));
+    }
+
+    /** Joueur visé par une commande : son pseudo exact s'il est connecté ici, sinon celui qui a été tapé. */
+    private record Target(String name, boolean online) {
+    }
+
+    private static Target target(String input) {
+        Player online = Bukkit.getPlayerExact(input);
+        return online != null ? new Target(online.getName(), true) : new Target(input, false);
     }
 
     /**
-     * Retrouve le joueur visé : profil du serveur.
+     * Vrai si ce joueur existe : connecté ici, déjà venu sur un des serveurs (sa ligne en base) ou sur celui-ci. Un pseudo mal
+     * tapé ne crée donc pas de ligne. Lit la base : sur le fil des niveaux.
      */
-    private Target resolveTarget(String input) {
-        final OfflinePlayer offline = Bukkit.getOfflinePlayer(input);
-        // Vérifier si le joueur a un profil (a déjà joué ou est un joueur valide)
-        if (offline == null || offline.getUniqueId() == null || offline.getName() == null) {
-            return null;
+    private boolean known(Target target) {
+        if (target.online()) {
+            return true;
         }
-        return new Target(offline.getName(), offline); // Nom canonique du joueur
+        try {
+            return levels.exists(target.name()) || Bukkit.getOfflinePlayer(target.name()).hasPlayedBefore();
+        } catch (SQLException e) {
+            return true; // la base ne répond pas : le changement attend son tour et sera rejoué
+        }
     }
 
-    /** Joueur visé s'il est connecté à ce serveur. */
-    private Player onlinePlayer(Target target) {
-        if (target.offline() != null && target.offline().isOnline()) {
-            Player online = target.offline().getPlayer();
-            if (online != null) {
-                return online;
-            }
-        }
-        return null;
+    private void playerNotFound(CommandSender sender, String name) {
+        runMain(() -> send(sender, msg("player-not-found").replace("%player%", name)));
     }
 
     /**
      * Commandes exp et level (give, take, set) : calcul et écriture en base sur le fil des niveaux, dans l'ordre des
      * commandes, puis messages et récompenses sur le fil principal.
      */
-    private void changeAsync(CommandSender sender, String kind, String action, String targetNameInput, int amount, int bonusPercent) {
-        final String usageKey = "usage." + kind;
-        final String usageDefault = "&cUsage: /shnetworklevel " + kind + " <give/take/set> <player> <number>";
+    private void changeAsync(CommandSender sender, String kind, String action, Target target, int amount, int bonusPercent) {
+        final String playerName = target.name();
         levels.execute(() -> {
-            final Target target = resolveTarget(targetNameInput);
-            if (target == null) {
-                Bukkit.getScheduler().runTask(this, () -> {
-                    sender.sendMessage(ChatColor.translateAlternateColorCodes('&',
-                        msg("player-not-found", "&cLe joueur '%player%' n'a pas été trouvé ou n'a jamais joué.")
-                            .replace("%player%", targetNameInput)));
-                });
+            if (!known(target)) {
+                playerNotFound(sender, playerName);
                 return;
             }
-            final String playerName = target.name();
             final Predicate<PlayerData> change = data -> kind.equals("exp")
                 ? LevelRules.applyExp(data, action, amount, this::getExpForNextLevel)
                 : LevelRules.applyLevel(data, action, amount);
@@ -482,12 +429,12 @@ public class SHNetworkLevel extends JavaPlugin {
             levels.change(playerName, change, new LevelStore.Outcome() {
                 @Override
                 public void done(PlayerData before, PlayerData after) {
-                    announceChange(sender, kind, action, targetNameInput, amount, bonusPercent, target, before.level, before.exp, after);
+                    announceChange(sender, kind, action, playerName, amount, bonusPercent, before, after);
                 }
 
                 @Override
                 public void invalid() {
-                    runMain(() -> send(sender, msg(usageKey, usageDefault)));
+                    runMain(() -> send(sender, msg("usage." + kind)));
                 }
 
                 @Override
@@ -507,68 +454,59 @@ public class SHNetworkLevel extends JavaPlugin {
     }
 
     /** Compte rendu d'un changement écrit en base : message à l'expéditeur, niveaux gagnés, barre d'exp. */
-    private void announceChange(CommandSender sender, String kind, String action, String targetNameInput, int amount, int bonusPercent,
-                                Target target, int oldLevel, int oldExp, PlayerData after) {
-        final String playerName = target.name();
-        final int newLevel = after.level;
-        final int newExp = after.exp;
+    private void announceChange(CommandSender sender, String kind, String action, String playerName, int amount, int bonusPercent,
+                                PlayerData before, PlayerData after) {
         runMain(() -> {
-            String msgKey = kind + "-" + (action.equals("give") ? "given" : action.equals("take") ? "taken" : "set");
-            String msgTemplate = msg(msgKey, "&aCommande exécutée.");
-            final String formattedMsg = msgTemplate.replace("%player%", targetNameInput) // Utiliser le nom tapé par l'admin
-                .replace("%amount%", String.valueOf(amount))
-                .replace("%bonus%", bonusText(bonusPercent));
             // La console (votes, quêtes, site) en lance des centaines par jour : pas de compte rendu, seulement les erreurs
             final boolean console = sender instanceof ConsoleCommandSender || sender instanceof RemoteConsoleCommandSender;
             if (!console) {
-                sender.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedMsg));
+                send(sender, msg(kind + "-" + (action.equals("give") ? "given" : action.equals("take") ? "taken" : "set"))
+                    .replace("%player%", playerName)
+                    .replace("%amount%", String.valueOf(amount))
+                    .replace("%bonus%", bonusText(bonusPercent)));
             }
 
-            final Player online = onlinePlayer(target);
+            final Player online = Bukkit.getPlayerExact(playerName);
             // Si le level a augmenté (give, ou set d'exp/de niveau plus élevé) : notifier et récompenser le joueur
-            if (newLevel > oldLevel) {
+            if (after.level > before.level) {
                 if (online != null) {
                     // Le message de niveau suffit : pas de barre d'exp pour ce gain ni pour ceux qui l'ont précédé
                     expBar.cancel(online);
                 }
-                for (int lvl = oldLevel + 1; lvl <= newLevel; lvl++) {
-                    String lvlMsgTemplate = msg("level-up", "&eFélicitations %player% ! Vous êtes passé au niveau %level% !");
-                    final String formattedLvlMsg = lvlMsgTemplate.replace("%player%", playerName) // Utiliser le nom canonique
-                        .replace("%level%", String.valueOf(lvl));
-
-                    if (!console && (!(sender instanceof Player) || !((Player) sender).getName().equals(playerName))) {
-                        sender.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedLvlMsg));
+                for (int lvl = before.level + 1; lvl <= after.level; lvl++) {
+                    final String text = msg("level-up").replace("%player%", playerName).replace("%level%", String.valueOf(lvl));
+                    if (!console && sender != online) {
+                        send(sender, text);
                     }
-
                     if (online != null) {
-                        online.sendMessage(ChatColor.translateAlternateColorCodes('&', formattedLvlMsg));
+                        send(online, text);
                         playLevelUpSound(online);
                         executeRewardCommands(online, lvl);
                     }
                 }
                 // Après les niveaux gagnés : le niveau atteint et l'exp qui manque pour le suivant
                 if (online != null) {
-                    String next = msg("level-up-next", "&8 • &fNiveau &b%level% &fatteint : &b%remaining% exp &fpour le &b%next%");
+                    String next = msg("level-up-next");
                     if (!next.isEmpty()) {
-                        online.sendMessage(ChatColor.translateAlternateColorCodes('&', next
-                            .replace("%level%", ExpActionBar.number(newLevel))
-                            .replace("%next%", ExpActionBar.number(newLevel + 1L))
-                            .replace("%remaining%", ExpActionBar.number(Math.max(0, getExpForNextLevel(newLevel) - newExp)))));
+                        send(online, next
+                            .replace("%level%", ExpActionBar.number(after.level))
+                            .replace("%next%", ExpActionBar.number(after.level + 1L))
+                            .replace("%remaining%", ExpActionBar.number(Math.max(0, getExpForNextLevel(after.level) - after.exp))));
                     }
                 }
             } else if (online != null && kind.equals("exp") && action.equals("give") && amount > 0) {
                 // Gain d'exp sans niveau : où il en est du niveau suivant
-                expBar.gain(online, newLevel, newExp, oldExp);
+                expBar.gain(online, after.level, after.exp, before.exp);
             }
-            evictIfOffline(target.offline(), playerName);
+            forgetIfAway(playerName);
         });
     }
 
     /** « (+15%) » quand le bonus est positif (bonus.texte), sinon bonus.texte-aucun. */
     String bonusText(int percent) {
         return percent > 0
-            ? msg("bonus.texte", " (+%bonus%%)").replace("%bonus%", String.valueOf(percent))
-            : msg("bonus.texte-aucun", "");
+            ? msg("bonus.texte").replace("%bonus%", String.valueOf(percent))
+            : msg("bonus.texte-aucun");
     }
 
     /**
@@ -597,43 +535,22 @@ public class SHNetworkLevel extends JavaPlugin {
             return String.valueOf(active ? source.percent() : 0);
         }
         String line = active
-            ? msg("bonus.source-active", "&a✔ &f%nom% &a+%pourcentage%%")
-            : msg("bonus.source-inactive", "&8✘ &7%nom% &8+%pourcentage%%");
+            ? msg("bonus.source-active")
+            : msg("bonus.source-inactive");
         return line.replace("%nom%", source.name()).replace("%pourcentage%", String.valueOf(source.percent()));
     }
 
     /** Une ligne en console, et un mot à l'expéditeur si c'est un joueur. */
-    private void databaseError(CommandSender sender, String what, Exception e) {
-        Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
-        getLogger().severe(what + " : " + (cause.getMessage() == null ? cause : cause.getMessage()));
+    private void databaseError(CommandSender sender, String what, Throwable e) {
+        getLogger().severe(what + " : " + (e.getMessage() == null ? e : e.getMessage()));
         if (sender instanceof Player) {
-            runMain(() -> send(sender, msg("database-error", "&cLa base de données ne répond pas, rien n'a été changé.")));
+            runMain(() -> send(sender, msg("database-error")));
         }
     }
 
-    /**
-     * Retourne l'exp nécessaire pour passer du niveau actuel au niveau suivant.
-     */
-    public int getExpForNextLevel(int level) {
-        FileConfiguration config = getConfig();
-        String type = config.getString("progression.type", "linear");
-        if (type.equalsIgnoreCase("exponential")) {
-            double base = config.getDouble("progression.base", 100);
-            double multiplier = config.getDouble("progression.multiplier", 1.1);
-            return clampExp(Math.round(base * Math.pow(multiplier, Math.max(0, level)))); // Assurer level >= 0
-        } else { // linear par défaut
-            double base = config.getDouble("progression.base", 100);
-            double increment = config.getDouble("progression.increment", 50);
-            return clampExp(Math.round(base + (Math.max(0, level) * increment))); // Assurer level >= 0
-        }
-    }
-
-    /**
-     * Le cast (int) d'un long tronque : au-delà de ~2 milliards d'exp (niveau 42 en exponentiel) le seuil devenait
-     * négatif ou minuscule, et la boucle de montée de niveau ne se terminait plus.
-     */
-    private static int clampExp(long exp) {
-        return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, exp));
+    /** Exp nécessaire pour passer du niveau actuel au niveau suivant. */
+    int getExpForNextLevel(int level) {
+        return progression.needed(level);
     }
 
     /**
@@ -672,53 +589,33 @@ public class SHNetworkLevel extends JavaPlugin {
                 bar.append(remainingColor).append(barChar);
             }
         }
-        return ChatColor.translateAlternateColorCodes('&', bar.toString());
+        return Couleurs.codes(bar.toString());
     }
 
-    /**
-     * Exécute les commandes de récompense définies pour un level-up.
-     */
+    /** Lance les récompenses d'un niveau ; une commande qui échoue n'empêche pas les suivantes. */
     private void executeRewardCommands(Player player, int newLevel) {
         for (String cmd : rewardCommands(player.getName(), newLevel)) {
-            Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+            try {
+                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+            } catch (CommandException e) {
+                getLogger().log(Level.SEVERE, "Récompense du niveau " + newLevel + " de " + player.getName() + " en erreur : " + cmd, e);
+            }
         }
     }
 
     /**
-     * Commandes de récompense d'un level-up, avec le pseudo et le niveau remplacés.
+     * Commandes de récompense d'un niveau, avec le pseudo et le niveau remplacés : celles de {@code rewards.<niveau>.commands}
+     * quand ce niveau a les siennes, sinon {@code rewards.levelup-commands}.
      */
     List<String> rewardCommands(String playerName, int newLevel) {
         FileConfiguration config = getConfig();
-        List<String> source = List.of();
-        // Vérifier si la section existe et est une liste
-        if (!config.isConfigurationSection("rewards." + newLevel) && !config.isList("rewards.levelup-commands")) {
-            // Tenter de lire une liste globale si pas de section spécifique au niveau
-            if (config.isList("rewards.default-levelup-commands")) { // Nom suggéré pour commandes globales
-                source = config.getStringList("rewards.default-levelup-commands");
-            }
-        } else if (config.isConfigurationSection("rewards." + newLevel)) {
-            // Logique pour les récompenses par niveau spécifique
-            if (config.isList("rewards." + newLevel + ".commands")) {
-                source = config.getStringList("rewards." + newLevel + ".commands");
-            }
-        } else if (config.isList("rewards.levelup-commands")) { // Liste globale
-            source = config.getStringList("rewards.levelup-commands");
-        }
+        String path = config.isConfigurationSection("rewards." + newLevel) ? "rewards." + newLevel + ".commands" : "rewards.levelup-commands";
         List<String> commands = new ArrayList<>();
-        for (String command : source) {
+        // isSet : une liste retirée du fichier du serveur ne redonne pas l'exemple du jar
+        for (String command : config.isSet(path) ? config.getStringList(path) : List.<String>of()) {
             commands.add(command.replace("%player%", playerName).replace("%level%", String.valueOf(newLevel)));
         }
         return commands;
-    }
-
-    /**
-     * Message et son de level-up d'un joueur de ce serveur.
-     */
-    void announceLevelUp(Player player, int level) {
-        String template = msg("level-up", "&eFélicitations %player% ! Vous êtes passé au niveau %level% !");
-        player.sendMessage(ChatColor.translateAlternateColorCodes('&',
-            template.replace("%player%", player.getName()).replace("%level%", String.valueOf(level))));
-        playLevelUpSound(player);
     }
 
     /** Valeurs d'un joueur sans ligne en base. */
@@ -727,51 +624,55 @@ public class SHNetworkLevel extends JavaPlugin {
     }
 
     /**
-     * Pour PlaceholderAPI : jamais de requête SQL sur le thread principal. Un joueur pas encore en cache est
-     * chargé en tâche de fond (valeurs par défaut en attendant) ; les autres threads attendent sa lecture.
+     * Pour PlaceholderAPI : jamais de requête SQL sur un fil de tick (fils de monde compris). Un joueur pas encore en cache y
+     * est chargé en tâche de fond, avec les valeurs par défaut en attendant ; les autres fils attendent sa lecture.
      */
     private PlayerData cachedData(String playerName) {
         PlayerData cached = levels.cached(playerName);
         if (cached != null) {
             return cached;
         }
-        // Vrai aussi sur les fils de monde quand les mondes tournent en parallèle : aucun SQL sur un fil de tick
-        if (!Bukkit.isPrimaryThread()) {
-            try {
-                return levels.load(playerName).get(2, TimeUnit.SECONDS);
-            } catch (InterruptedException | ExecutionException | TimeoutException e) {
-                return defaults(); // affichage seulement : rien n'est gardé ni écrit
+        if (Bukkit.isPrimaryThread()) {
+            if (loading.add(playerName)) {
+                forgetLaterIfAway(playerName);
+                levels.load(playerName).whenComplete((data, error) -> loading.remove(playerName));
             }
+            return defaults();
         }
-        if (isEnabled() && loading.add(playerName)) {
-            levels.load(playerName).whenComplete((data, error) -> loading.remove(playerName));
+        forgetLaterIfAway(playerName);
+        try {
+            return levels.load(playerName).get(2, TimeUnit.SECONDS);
+        } catch (InterruptedException | ExecutionException | TimeoutException e) {
+            return defaults(); // affichage seulement : rien n'est gardé ni écrit
         }
-        return defaults();
     }
 
-    /**
-     * Un joueur hors ligne ne reçoit pas d'événement de départ : son entrée de cache serait périmée dès qu'il
-     * change de niveau sur un autre serveur.
-     */
-    private void evictIfOffline(OfflinePlayer target, String playerName) {
-        if (!target.isOnline()) {
+    /** Un joueur qui n'est pas ici n'a pas d'évènement de départ : sa valeur en cache ne suivrait plus celle de la base. */
+    private void forgetIfAway(String playerName) {
+        if (Bukkit.getPlayerExact(playerName) == null) {
             levels.forget(playerName);
         }
     }
 
-    /**
-     * Listener pour charger/décharger les données des joueurs lors de leur connexion/déconnexion.
-     */
+    /** Dans une minute : le temps d'arriver pour un joueur qui se connecte, ou de lire un menu sur un joueur absent. */
+    private void forgetLaterIfAway(String playerName) {
+        if (isEnabled()) {
+            Bukkit.getScheduler().runTaskLater(this, () -> forgetIfAway(playerName), 1200L);
+        }
+    }
+
+    /** Charge les valeurs d'un joueur à sa connexion et les oublie à son départ : la base a toujours la dernière. */
     private class PlayerListener implements Listener {
-        @EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+        @EventHandler(priority = EventPriority.MONITOR)
         public void onPreLogin(AsyncPlayerPreLoginEvent event) {
             if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) {
                 return;
             }
-            // Thread asynchrone : les données sont en cache avant le premier placeholder. Attente bornée pour
-            // qu'une base indisponible ne retarde pas la connexion (le chargement continue alors en arrière-plan).
+            forgetLaterIfAway(event.getName());
+            // Fil asynchrone : les données sont en cache avant le premier placeholder. Attente bornée pour qu'une base
+            // indisponible ne retarde pas la connexion (le chargement continue alors en arrière-plan).
             try {
-                levels.load(event.getName()).get(2, TimeUnit.SECONDS);
+                levels.refresh(event.getName()).get(2, TimeUnit.SECONDS);
             } catch (Exception ignored) {
                 // Repris par onJoin
             }
@@ -780,8 +681,8 @@ public class SHNetworkLevel extends JavaPlugin {
         @EventHandler
         public void onJoin(PlayerJoinEvent event) {
             final String playerName = event.getPlayer().getName();
-            // Chargées hors du fil principal si la connexion ne l'a pas déjà fait
-            levels.load(playerName).whenComplete((data, error) -> {
+            // Relues une fois arrivé : le serveur qu'il quitte a pu lui donner de l'exp pendant le passage
+            levels.refresh(playerName).whenComplete((data, error) -> {
                 if (error != null) {
                     getLogger().warning("Lecture du niveau de " + playerName + " impossible : " + error.getMessage());
                 }
@@ -795,9 +696,6 @@ public class SHNetworkLevel extends JavaPlugin {
         @EventHandler
         public void onQuit(PlayerQuitEvent event) {
             String playerName = event.getPlayer().getName();
-            // Optionnel: Sauvegarder les données ici si elles ne sont pas sauvegardées régulièrement ailleurs.
-            // Actuellement, les données sont sauvegardées à chaque commande de modification.
-            // Retirer du cache pour libérer de la mémoire.
             bonusCarry.remove(playerName);
             expBar.forget(event.getPlayer().getUniqueId());
             levels.forget(playerName);
@@ -808,24 +706,13 @@ public class SHNetworkLevel extends JavaPlugin {
      * Joue le son de level-up pour le joueur (récompense de la charte des sons). Vide ou « none » : aucun son.
      */
     private void playLevelUpSound(Player player) {
-        String soundName = getConfig().getString("sounds.levelup.sound", "ENTITY_PLAYER_LEVELUP");
-        if (soundName == null || soundName.isBlank() || soundName.trim().equalsIgnoreCase("none")) return;
-        float volume = (float) getConfig().getDouble("sounds.levelup.volume", 0.5);
-        float pitch = (float) getConfig().getDouble("sounds.levelup.pitch", 1.0);
-        Sound sound = sound(soundName);
+        String soundName = getConfig().getString("sounds.levelup.sound", "");
+        if (soundName.isBlank() || soundName.strip().equalsIgnoreCase("none")) return;
+        Sound sound = NomsJeu.son(soundName, getLogger(), "config.yml, sounds.levelup.sound");
         if (sound != null) {
-            player.playSound(player.getLocation(), sound, volume, pitch);
-        } else {
-            getLogger().warning("Le son configuré pour le levelup est invalide: " + soundName);
+            player.playSound(player.getLocation(), sound, (float) getConfig().getDouble("sounds.levelup.volume", 0.5),
+                (float) getConfig().getDouble("sounds.levelup.pitch", 1.0));
         }
-    }
-
-    /**
-     * Son lu en config : ancien nom (ENTITY_PLAYER_LEVELUP) ou clé (minecraft:entity.player.levelup).
-     */
-    static Sound sound(String raw) {
-        // Sans journal : l'appelant signale lui-même un son inconnu
-        return NomsJeu.son(raw, null, null);
     }
 
     /**
@@ -882,11 +769,9 @@ public class SHNetworkLevel extends JavaPlugin {
             } else if (identifier.equalsIgnoreCase("exp")) {
                 return String.valueOf(data.exp);
             } else if (identifier.equalsIgnoreCase("expneeded")) {
-                int needed = plugin.getExpForNextLevel(data.level);
-                return String.valueOf(needed);
+                return String.valueOf(plugin.getExpForNextLevel(data.level));
             } else if (identifier.equalsIgnoreCase("progressbar")) {
-                int needed = plugin.getExpForNextLevel(data.level);
-                return plugin.buildProgressBar(data.exp, needed);
+                return plugin.buildProgressBar(data.exp, plugin.getExpForNextLevel(data.level));
             }
             return null; // Important de retourner null si le placeholder n'est pas reconnu
         }

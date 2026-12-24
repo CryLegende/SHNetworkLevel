@@ -34,8 +34,7 @@
 #
 # Les textes des messages sont dans messages.yml.
 # Un reload valide config.yml et messages.yml avant de les appliquer : si l'un est invalide, rien ne change et le message
-# donne le fichier et l'erreur. Progression, récompenses, son, barre de progression, barre d'action et valeurs par défaut
-# sont lus à chaque usage, le bonus au reload. Demande un redémarrage : database.
+# donne le fichier et l'erreur. Demande un redémarrage : database.
 #
 # ======================================================================== #
 
@@ -51,22 +50,31 @@ database:
   retry-attempts: 3
   retry-delay: 10
 
-# Variables de progression
+# Exp demandée pour passer un niveau. À changer avec prudence : un niveau gagné reste gagné, sur tous les serveurs.
 progression:
-  type: "exponential"        # "linear" ou "exponential"
+  # exponential : base × multiplier à chaque niveau (100, 150, 225...). linear : base + increment par niveau (100, 150, 200...).
+  type: "exponential"
+  # Exp du premier niveau (1 au moins).
   base: 100
-  increment: 50         # pour la progression linéaire
-  multiplier: 1.50       # pour la progression exponentielle
+  # Exp ajoutée à chaque niveau, avec linear.
+  increment: 50
+  # Multiplicateur de chaque niveau, avec exponential (1 au moins).
+  multiplier: 1.50
 
 # Niveau et exp d'un joueur sans ligne en base.
 default-values:
   level: 0
   exp: 0
 
-# Commandes de récompense lors d'un level-up
+# Commandes lancées par la console à chaque niveau gagné par un joueur connecté sur ce serveur. Variables : %player% et %level%.
 rewards:
-  levelup-commands: # Variables: %player% et %level%
+  # À tous les niveaux, sauf ceux qui ont leur propre liste.
+  levelup-commands:
     - "give %player% diamond 1"
+  # Pour un niveau précis, à la place de levelup-commands :
+  # 10:
+  #   commands:
+  #     - "give %player% diamond_block 1"
 
 # Son joué au seul joueur qui gagne un niveau de network (récompense). Vide ou none : aucun son.
 sounds:
@@ -118,5 +126,5 @@ bonus:
       pourcentage: 5
     particules:
       nom: "Particules"
-      placeholder: "%playerparticles_active_amount%"
+      placeholder: "%shparticules_amount%"
       pourcentage: 5

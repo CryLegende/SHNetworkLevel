@@ -1,7 +1,6 @@
 package org.Cry_Legende.sHNetworkLevel;
 
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
-import org.bukkit.ChatColor;
+import org.Cry_Legende.socle.Couleurs;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 
@@ -106,7 +105,7 @@ final class ExpActionBar {
         if (shown == null || !player.isOnline()) {
             return;
         }
-        String template = plugin.msg("barre-action", "&bNiveau %level% %progressbar% &b%exp%&7/&b%expneeded% exp");
+        String template = plugin.msg("barre-action");
         if (template.isEmpty()) {
             return;
         }
@@ -117,7 +116,7 @@ final class ExpActionBar {
             .replace("%expneeded%", number(needed))
             .replace("%progressbar%", plugin.buildProgressBar(shown[2], shown[1], needed,
                 plugin.getConfig().getString("barre-action.couleur-gain", "&d")));
-        player.sendActionBar(LegacyComponentSerializer.legacySection().deserialize(ChatColor.translateAlternateColorCodes('&', text)));
+        player.sendActionBar(Couleurs.composant(text));
     }
 
     /** Nombre avec une espace entre les milliers, comme partout sur le serveur : 1 234. */

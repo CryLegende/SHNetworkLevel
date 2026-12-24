@@ -29,7 +29,7 @@ class CosmeticBonusTest {
               placeholder: "%shtitres_id%"
               pourcentage: 5
             Particules:
-              placeholder: "%playerparticles_active_amount%"
+              placeholder: "%shparticules_amount%"
               pourcentage: 5
             vide:
               placeholder: "%x%"
@@ -50,8 +50,8 @@ class CosmeticBonusTest {
     void reconnaitUnCosmetiqueEquipe() throws InvalidConfigurationException {
         CosmeticBonus bonus = read(CONFIG);
         assertTrue(bonus.counts("%shtitres_id%", "skyhand"));
-        assertTrue(bonus.counts("%playerparticles_active_amount%", "2"));
-        assertFalse(bonus.counts("%playerparticles_active_amount%", "0"));
+        assertTrue(bonus.counts("%shparticules_amount%", "2"));
+        assertFalse(bonus.counts("%shparticules_amount%", "0"));
         assertFalse(bonus.counts("%shtitres_id%", ""));
         assertFalse(bonus.counts("%shtitres_id%", "  &7 "));
         assertFalse(bonus.counts("%shtitres_id%", "Aucun"));

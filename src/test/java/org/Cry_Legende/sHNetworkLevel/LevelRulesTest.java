@@ -65,9 +65,18 @@ class LevelRulesTest {
         PlayerData data = new PlayerData(4, 77);
         assertFalse(LevelRules.applyExp(data, "reset", 5, LevelRulesTest::needed));
         assertFalse(LevelRules.applyLevel(data, "reset", 5));
-        assertFalse(LevelRules.validAction("reset"));
         assertEquals(4, data.level);
         assertEquals(77, data.exp);
+    }
+
+    @Test
+    void unGainEnormeNeRepassePasSousZero() {
+        PlayerData data = new PlayerData(0, 2_000_000_000);
+        LevelRules.applyExp(data, "give", Integer.MAX_VALUE, level -> Integer.MAX_VALUE);
+        assertEquals(1, data.level);
+        assertEquals(2_000_000_000, data.exp);
+        LevelRules.applyLevel(data, "give", Integer.MAX_VALUE);
+        assertEquals(Integer.MAX_VALUE, data.level);
     }
 
     @Test

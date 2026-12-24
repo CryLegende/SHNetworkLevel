@@ -7,19 +7,34 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 
 /** La table shnetworklevel de MariaDB : une ligne par pseudo. */
-record SqlLevels(DataSource source) implements LevelStore.Table {
+final class SqlLevels implements LevelStore.Table {
 
-    void createTable() throws SQLException {
-        try (Connection connection = source.getConnection();
-             PreparedStatement ps = connection.prepareStatement(
-                 "CREATE TABLE IF NOT EXISTS shnetworklevel (name VARCHAR(16) NOT NULL PRIMARY KEY, level INT NOT NULL, exp INT NOT NULL)")) {
-            ps.executeUpdate();
+    private final DataSource source;
+    // La table est vérifiée à la première connexion réussie : une base absente au démarrage n'éteint pas le plugin
+    private volatile boolean ready;
+
+    SqlLevels(DataSource source) {
+        this.source = source;
+    }
+
+    Connection open() throws SQLException {
+        Connection connection = source.getConnection();
+        if (!ready) {
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "CREATE TABLE IF NOT EXISTS shnetworklevel (name VARCHAR(16) NOT NULL PRIMARY KEY, level INT NOT NULL, exp INT NOT NULL)")) {
+                ps.executeUpdate();
+                ready = true;
+            } catch (SQLException e) {
+                connection.close();
+                throw e;
+            }
         }
+        return connection;
     }
 
     @Override
     public PlayerData read(String name) throws SQLException {
-        try (Connection connection = source.getConnection();
+        try (Connection connection = open();
              PreparedStatement ps = connection.prepareStatement("SELECT level, exp FROM shnetworklevel WHERE name = ?")) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
@@ -31,7 +46,7 @@ record SqlLevels(DataSource source) implements LevelStore.Table {
     @Override
     public void create(String name, PlayerData data) throws SQLException {
         // IGNORE : une ligne écrite entre-temps par un autre serveur reste telle quelle
-        try (Connection connection = source.getConnection();
+        try (Connection connection = open();
              PreparedStatement ps = connection.prepareStatement("INSERT IGNORE INTO shnetworklevel (name, level, exp) VALUES (?, ?, ?)")) {
             ps.setString(1, name);
             ps.setInt(2, data.level);
@@ -42,7 +57,7 @@ record SqlLevels(DataSource source) implements LevelStore.Table {
 
     @Override
     public boolean replace(String name, PlayerData before, PlayerData after) throws SQLException {
-        try (Connection connection = source.getConnection();
+        try (Connection connection = open();
              PreparedStatement ps = connection.prepareStatement(
                  "UPDATE shnetworklevel SET level = ?, exp = ? WHERE name = ? AND level = ? AND exp = ?")) {
             ps.setInt(1, after.level);
