@@ -302,4 +302,31 @@ class LevelStoreTest {
         assertRow("Eve", 0, 10);
         assertFalse(table.rows.containsKey("Bob"));
     }
+
+    /** Le chemin des commandes : une tâche vérifie le joueur, puis demande le changement. L'arrêt arrive entre les deux. */
+    @Test
+    void closeWritesTheChangeOfACommandStillBeingChecked() throws Exception {
+        CountDownLatch checking = new CountDownLatch(1);
+        CountDownLatch stopping = new CountDownLatch(1);
+        CountDownLatch latch = new CountDownLatch(1);
+        store.execute(() -> {
+            checking.countDown();
+            try {
+                assertTrue(stopping.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            store.change("Eve", give(10), note("eve", latch));
+        });
+        await(checking);
+        Thread stop = new Thread(() -> store.close(10));
+        stop.start();
+        while (stop.getState() != Thread.State.TIMED_WAITING) {
+            Thread.sleep(5); // close() attend le fil : il n'accepte plus de tâche
+        }
+        stopping.countDown();
+        stop.join();
+        assertRow("Eve", 0, 10);
+        assertEquals(List.of("eve"), events);
+    }
 }

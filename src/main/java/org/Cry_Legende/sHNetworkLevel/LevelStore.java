@@ -75,9 +75,11 @@ final class LevelStore {
     private final Map<String, PlayerData> cache = new ConcurrentHashMap<>();
     // Changements en cours par joueur : le premier attend parfois un nouvel essai, les suivants attendent derrière lui
     private final Map<String, Deque<Change>> pending = new ConcurrentHashMap<>();
+    private volatile Thread worker;
     private final ScheduledExecutorService thread = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread t = new Thread(task, "SHNetworkLevel-niveaux");
         t.setDaemon(true);
+        worker = t;
         return t;
     });
 
@@ -151,18 +153,21 @@ final class LevelStore {
      * @param rule modifie les valeurs qu'on lui donne ; faux si l'action n'existe pas
      */
     void change(String name, Predicate<PlayerData> rule, Outcome outcome) {
-        thread.execute(() -> {
-            Deque<Change> queue = pending.get(name);
-            boolean waiting = queue != null;
-            if (!waiting) {
-                queue = new ArrayDeque<>();
-                pending.put(name, queue);
-            }
-            queue.add(new Change(rule, outcome));
-            if (!waiting) {
-                run(name, queue);
-            }
-        });
+        if (Thread.currentThread() != worker) {
+            thread.execute(() -> change(name, rule, outcome));
+            return;
+        }
+        // Demandé depuis une tâche de ce fil : tout de suite, un arrêt commencé entre-temps n'accepte plus de nouvelle tâche
+        Deque<Change> queue = pending.get(name);
+        boolean waiting = queue != null;
+        if (!waiting) {
+            queue = new ArrayDeque<>();
+            pending.put(name, queue);
+        }
+        queue.add(new Change(rule, outcome));
+        if (!waiting) {
+            run(name, queue);
+        }
     }
 
     /** Joue les changements d'un joueur dans l'ordre ; s'arrête à celui que la base refuse, jusqu'à son prochain essai. */
