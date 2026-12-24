@@ -20,9 +20,10 @@ import java.util.logging.Logger;
  * Niveaux des joueurs, en base et en cache. Un seul fil lit et écrit la base, dans l'ordre des demandes : deux gains du même
  * joueur au même instant s'ajoutent, et chaque niveau n'est gagné qu'une fois.
  * <p>
- * Un changement part toujours d'une valeur vraiment lue. Quand la base ne répond pas, il attend et se rejoue plus tard, avec
- * ceux du même joueur derrière lui ; les autres joueurs ne l'attendent pas. Les valeurs du cache ne sont jamais modifiées,
- * elles sont remplacées une fois la base écrite.
+ * Un changement part toujours de la ligne lue en base à l'instant, jamais du cache, et ne l'écrit que si personne ne l'a changée
+ * entre-temps : un gain donné au même moment sur un autre serveur n'est ni perdu ni compté deux fois. Quand la base ne répond
+ * pas, il attend et se rejoue plus tard, avec ceux du même joueur derrière lui ; les autres joueurs ne l'attendent pas. Le cache
+ * ne sert qu'à l'affichage : ses valeurs ne sont jamais modifiées, elles sont remplacées une fois la base écrite.
  */
 final class LevelStore {
 
@@ -34,7 +35,8 @@ final class LevelStore {
         /** Crée la ligne d'un nouveau joueur, sans toucher à celle qui existerait déjà. */
         void create(String name, PlayerData data) throws SQLException;
 
-        void write(String name, PlayerData data) throws SQLException;
+        /** Écrit {@code after} si la ligne vaut encore {@code before} ; faux si elle a changé depuis sa lecture. */
+        boolean replace(String name, PlayerData before, PlayerData after) throws SQLException;
     }
 
     /** Suite d'un changement, appelée sur le fil des niveaux. */
@@ -52,12 +54,18 @@ final class LevelStore {
         final Predicate<PlayerData> rule;
         final Outcome outcome;
         int failures;
+        // Dernière écriture demandée à la base : si sa réponse s'est perdue, elle est peut-être passée quand même
+        PlayerData before;
+        PlayerData after;
 
         Change(Predicate<PlayerData> rule, Outcome outcome) {
             this.rule = rule;
             this.outcome = outcome;
         }
     }
+
+    /** Lectures de suite d'une ligne qu'un autre serveur change à chaque fois, avant de traiter la base comme en panne. */
+    private static final int COLLISIONS = 20;
 
     private final Table table;
     private final Supplier<PlayerData> defaults;
@@ -95,12 +103,22 @@ final class LevelStore {
         cache.remove(name);
     }
 
-    /** Valeurs du joueur, lues en base s'il n'est pas en cache. Une lecture ratée termine en erreur et ne laisse rien en cache. */
+    /** Vrai si le joueur a une ligne en base : il est déjà venu sur un des serveurs. */
+    boolean exists(String name) throws SQLException {
+        return table.read(name) != null;
+    }
+
+    /** Valeurs du joueur, lues en base s'il n'est pas en cache. */
     CompletableFuture<PlayerData> load(String name) {
         PlayerData cached = cache.get(name);
-        if (cached != null) {
-            return CompletableFuture.completedFuture(cached);
-        }
+        return cached != null ? CompletableFuture.completedFuture(cached) : refresh(name);
+    }
+
+    /**
+     * Valeurs du joueur relues en base, même s'il est en cache : un autre serveur a pu les changer. Une lecture ratée termine en
+     * erreur et laisse le cache tel quel.
+     */
+    CompletableFuture<PlayerData> refresh(String name) {
         CompletableFuture<PlayerData> result = new CompletableFuture<>();
         try {
             thread.execute(() -> {
@@ -166,16 +184,28 @@ final class LevelStore {
 
     /** @return faux si la base n'a pas répondu et qu'il reste un essai */
     private boolean apply(String name, Change change) {
-        PlayerData before;
-        PlayerData after;
         try {
-            before = read(name);
-            after = new PlayerData(before.level, before.exp);
-            if (!change.rule.test(after)) {
-                change.outcome.invalid();
+            for (int i = 0; i < COLLISIONS; i++) {
+                PlayerData row = read(name);
+                // La ligne vaut ce que l'essai d'avant écrivait : il était passé, le rejouer donnerait le gain deux fois
+                if (change.after == null || !row.same(change.after)) {
+                    PlayerData after = new PlayerData(row.level, row.exp);
+                    if (!change.rule.test(after)) {
+                        change.outcome.invalid();
+                        return true;
+                    }
+                    change.before = row;
+                    change.after = after;
+                    if (!after.same(row) && !table.replace(name, row, after)) {
+                        change.after = null; // changée par un autre serveur depuis la lecture : on repart de sa valeur
+                        continue;
+                    }
+                }
+                cache.put(name, change.after);
+                change.outcome.done(change.before, change.after);
                 return true;
             }
-            table.write(name, after);
+            throw new SQLException("la ligne de " + name + " change sans arrêt");
         } catch (SQLException e) {
             if (change.failures++ < retries) {
                 return false;
@@ -183,16 +213,10 @@ final class LevelStore {
             change.outcome.abandoned(e);
             return true;
         }
-        cache.put(name, after);
-        change.outcome.done(before, after);
-        return true;
     }
 
+    /** La ligne telle qu'elle est en base à l'instant, créée si elle manque ; le cache la suit. */
     private PlayerData read(String name) throws SQLException {
-        PlayerData cached = cache.get(name);
-        if (cached != null) {
-            return cached;
-        }
         PlayerData data = table.read(name);
         if (data == null) {
             data = defaults.get();

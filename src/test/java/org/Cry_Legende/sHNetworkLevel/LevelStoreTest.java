@@ -29,6 +29,8 @@ class LevelStoreTest {
         final Map<String, PlayerData> rows = new ConcurrentHashMap<>();
         final Map<String, Integer> readFailures = new ConcurrentHashMap<>();
         final Map<String, Integer> writeFailures = new ConcurrentHashMap<>();
+        // Écritures faites dont la réponse se perd
+        final Map<String, Integer> lostAnswers = new ConcurrentHashMap<>();
         final List<String> writes = Collections.synchronizedList(new ArrayList<>());
 
         private static void fail(Map<String, Integer> failures, String name) throws SQLException {
@@ -52,10 +54,18 @@ class LevelStoreTest {
         }
 
         @Override
-        public void write(String name, PlayerData data) throws SQLException {
+        public boolean replace(String name, PlayerData before, PlayerData after) throws SQLException {
             fail(writeFailures, name);
-            rows.put(name, new PlayerData(data.level, data.exp));
-            writes.add(name + " " + data.level + "/" + data.exp);
+            boolean[] done = {false};
+            rows.computeIfPresent(name, (id, row) -> {
+                done[0] = row.same(before);
+                return done[0] ? new PlayerData(after.level, after.exp) : row;
+            });
+            if (done[0]) {
+                writes.add(name + " " + after.level + "/" + after.exp);
+            }
+            fail(lostAnswers, name);
+            return done[0];
         }
     }
 
@@ -193,6 +203,83 @@ class LevelStoreTest {
         assertThrows(Exception.class, () -> store.load("Bob").get(5, TimeUnit.SECONDS));
         assertNull(store.cached("Bob"));
         assertEquals(12, store.load("Bob").get(5, TimeUnit.SECONDS).level);
+    }
+
+    /** Un autre serveur, avec sa propre mémoire, branché sur la même table. */
+    private LevelStore otherServer() {
+        return new LevelStore(table, () -> new PlayerData(0, 0), RETRIES, 30, Logger.getLogger("test"));
+    }
+
+    @Test
+    void aGainOnAnotherServerIsNeverOverwritten() throws Exception {
+        table.rows.put("Bob", new PlayerData(5, 10));
+        LevelStore lobby = otherServer();
+        try {
+            assertEquals(10, lobby.load("Bob").get(5, TimeUnit.SECONDS).exp);
+            CountDownLatch here = new CountDownLatch(1);
+            store.change("Bob", give(50), note("opale", here));
+            await(here);
+            CountDownLatch there = new CountDownLatch(1);
+            lobby.change("Bob", give(10), note("lobby", there));
+            await(there);
+            assertRow("Bob", 5, 70);
+        } finally {
+            lobby.close(5);
+        }
+    }
+
+    @Test
+    void twoServersAtOnceLoseNothingAndEachLevelIsWonOnce() throws Exception {
+        table.rows.put("Bob", new PlayerData(2, 50));
+        LevelStore lobby = otherServer();
+        try {
+            CountDownLatch latch = new CountDownLatch(800);
+            List<Thread> threads = new ArrayList<>();
+            for (LevelStore server : List.of(store, lobby)) {
+                Thread thread = new Thread(() -> {
+                    for (int i = 0; i < 400; i++) {
+                        server.change("Bob", give(1), note("g", latch));
+                    }
+                });
+                threads.add(thread);
+                thread.start();
+            }
+            for (Thread thread : threads) {
+                thread.join();
+            }
+            await(latch);
+            assertRow("Bob", 10, 50);
+            for (int level = 3; level <= 10; level++) {
+                assertEquals(1, Collections.frequency(events, "niveau " + level), "niveau " + level);
+            }
+        } finally {
+            lobby.close(5);
+        }
+    }
+
+    @Test
+    void aWriteWhoseAnswerWasLostIsNotPlayedAgain() throws Exception {
+        table.rows.put("Bob", new PlayerData(0, 90));
+        table.lostAnswers.put("Bob", 1);
+        CountDownLatch latch = new CountDownLatch(1);
+        store.change("Bob", give(20), note("g", latch));
+        await(latch);
+        assertRow("Bob", 1, 10);
+        assertEquals(List.of("niveau 1", "g"), events);
+        assertEquals(1, table.writes.size());
+    }
+
+    @Test
+    void refreshSeesWhatAnotherServerWrote() throws Exception {
+        table.rows.put("Bob", new PlayerData(5, 10));
+        assertEquals(5, store.load("Bob").get(5, TimeUnit.SECONDS).level);
+        table.rows.put("Bob", new PlayerData(6, 0));
+        assertEquals(5, store.load("Bob").get(5, TimeUnit.SECONDS).level);
+        assertEquals(6, store.refresh("Bob").get(5, TimeUnit.SECONDS).level);
+        assertEquals(6, store.cached("Bob").level);
+        assertTrue(store.exists("Bob"));
+        assertFalse(store.exists("Eve"));
+        assertFalse(table.rows.containsKey("Eve"));
     }
 
     @Test

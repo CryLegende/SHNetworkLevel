@@ -31,21 +31,26 @@ record SqlLevels(DataSource source) implements LevelStore.Table {
     @Override
     public void create(String name, PlayerData data) throws SQLException {
         // IGNORE : une ligne écrite entre-temps par un autre serveur reste telle quelle
-        update("INSERT IGNORE INTO shnetworklevel (name, level, exp) VALUES (?, ?, ?)", name, data);
-    }
-
-    @Override
-    public void write(String name, PlayerData data) throws SQLException {
-        update("REPLACE INTO shnetworklevel (name, level, exp) VALUES (?, ?, ?)", name, data);
-    }
-
-    private void update(String sql, String name, PlayerData data) throws SQLException {
         try (Connection connection = source.getConnection();
-             PreparedStatement ps = connection.prepareStatement(sql)) {
+             PreparedStatement ps = connection.prepareStatement("INSERT IGNORE INTO shnetworklevel (name, level, exp) VALUES (?, ?, ?)")) {
             ps.setString(1, name);
             ps.setInt(2, data.level);
             ps.setInt(3, data.exp);
             ps.executeUpdate();
+        }
+    }
+
+    @Override
+    public boolean replace(String name, PlayerData before, PlayerData after) throws SQLException {
+        try (Connection connection = source.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                 "UPDATE shnetworklevel SET level = ?, exp = ? WHERE name = ? AND level = ? AND exp = ?")) {
+            ps.setInt(1, after.level);
+            ps.setInt(2, after.exp);
+            ps.setString(3, name);
+            ps.setInt(4, before.level);
+            ps.setInt(5, before.exp);
+            return ps.executeUpdate() > 0;
         }
     }
 }

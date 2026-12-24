@@ -12,4 +12,8 @@ final class PlayerData {
         this.level = level;
         this.exp = exp;
     }
+
+    boolean same(PlayerData other) {
+        return level == other.level && exp == other.exp;
+    }
 }
