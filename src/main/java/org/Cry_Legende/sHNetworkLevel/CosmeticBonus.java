@@ -14,6 +14,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Bonus d'exp de network des cosmétiques équipés (section bonus de config.yml). Chaque source est un placeholder : elle
@@ -30,6 +33,7 @@ final class CosmeticBonus {
     private final boolean enabled;
     private final Map<String, Source> sources;
     private final Set<String> emptyValues;
+    private final Set<String> failed = ConcurrentHashMap.newKeySet();
 
     private CosmeticBonus(boolean enabled, Map<String, Source> sources, Set<String> emptyValues) {
         this.enabled = enabled;
@@ -94,7 +98,18 @@ final class CosmeticBonus {
         if (!enabled || player == null || !Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             return false;
         }
-        return counts(source.placeholder(), PlaceholderAPI.setPlaceholders(player, source.placeholder()));
+        String result;
+        try {
+            result = PlaceholderAPI.setPlaceholders(player, source.placeholder());
+        } catch (RuntimeException | LinkageError e) {
+            // le cosmétique en panne d'un autre plugin ne compte pas, mais le gain du joueur lui est quand même donné
+            if (failed.add(source.id())) {
+                Logger.getLogger("SHNetworkLevel").log(Level.WARNING, "bonus.sources." + source.id() + " : " + source.placeholder()
+                    + " est en panne, cette source ne compte pas (signalé une seule fois)", e);
+            }
+            return false;
+        }
+        return counts(source.placeholder(), result);
     }
 
     /** Vrai si le résultat du placeholder veut dire « équipé ». */
