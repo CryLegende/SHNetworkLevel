@@ -78,13 +78,13 @@ public class SHNetworkLevel extends JavaPlugin {
         try {
             this.config = FichierConfig.charger(this, "config.yml", CONFIG_CONTENT);
         } catch (IOException | InvalidConfigurationException e) {
-            getLogger().warning("config.yml illisible, valeurs du jar utilisées : " + e.getMessage());
+            getLogger().severe("config.yml illisible, valeurs du jar utilisées : " + detail(e));
             this.config = jarFile("config.yml");
         }
         try {
             messages = FichierConfig.charger(this, MESSAGES_FILE);
         } catch (IOException | InvalidConfigurationException e) {
-            getLogger().warning("messages.yml illisible, textes du jar utilisés : " + e.getMessage());
+            getLogger().severe("messages.yml illisible, textes du jar utilisés : " + detail(e));
             messages = jarFile(MESSAGES_FILE);
         }
         FileConfiguration config = getConfig();
@@ -366,21 +366,20 @@ public class SHNetworkLevel extends JavaPlugin {
     private YamlConfiguration parse(CommandSender sender, String name, String... content) {
         try {
             return FichierConfig.charger(this, name, content);
-        } catch (IOException | InvalidConfigurationException original) {
-            // FichierConfig ajoute le nom du fichier au message : l'erreur montrée reste celle de l'analyseur
-            Exception e = original.getCause() instanceof InvalidConfigurationException inner ? inner : original;
-            reloadFailed(sender, name, String.valueOf(e.getMessage()));
+        } catch (IOException | InvalidConfigurationException e) {
+            reloadFailed(sender, name, detail(e));
             return null;
         }
     }
 
-    /** Rechargement refusé : tout en console, la première ligne de l'erreur à l'expéditeur. */
+    /** Le fichier est déjà nommé dans nos messages : la cause dit la ligne et le problème sans le répéter. */
+    private static String detail(Exception e) {
+        return String.valueOf((e.getCause() instanceof InvalidConfigurationException clear ? clear : e).getMessage());
+    }
+
     private void reloadFailed(CommandSender sender, String name, String error) {
         getLogger().severe("Rechargement annulé, " + name + " est invalide : " + error);
-        String line = error.strip().lines().findFirst().orElse("").strip();
-        send(sender, msg("reload-failed")
-            .replace("%file%", name)
-            .replace("%error%", line.length() > 160 ? line.substring(0, 160) + "..." : line));
+        send(sender, msg("reload-failed").replace("%file%", name).replace("%error%", error));
     }
 
     /** Joueur visé par une commande : son pseudo exact s'il est connecté ici, sinon celui qui a été tapé. */
